@@ -339,7 +339,42 @@ test("poolFetch /images/generations supports 401 reauth, 429/502 failover, prefe
   assert.equal(calls[0].token, accB.accessToken);
 });
 
-test("content policy refusal (400) stops immediately without burning remaining pooled accounts", async () => {
+test("content policy refusal (400) fails over to the next pooled account without parking the first", async () => {
+  const acc1 = { email: "a@example.com", password: "p", totp: seed, accessToken: jwt(3600, "a@example.com") };
+  const acc2 = { email: "b@example.com", password: "p", totp: seed, accessToken: jwt(3600, "b@example.com") };
+  let workerCalls = 0;
+  const outcomes = [];
+
+  const out = await executeWebImageGeneration({
+    accounts: [acc1, acc2],
+    request: { prompt: "blocked prompt", model: "gpt-image-2", n: 1 },
+    runWorker: async () => {
+      workerCalls++;
+      if (workerCalls === 1) {
+        return {
+          ok: false,
+          http_status: 400,
+          error_code: "content_policy_violation",
+          error: "Rejected by safety system",
+        };
+      }
+      return { ok: true, created: 1, data: [{ b64_json: "AAA", media_type: "image/png" }] };
+    },
+    onAccountResult: (evt) => outcomes.push({
+      httpStatus: evt.httpStatus, errorCode: evt.errorCode, rateLimited: evt.rateLimited,
+    }),
+  });
+
+  assert.equal(out.data.length, 1);
+  assert.equal(workerCalls, 2, "the next account must be tried");
+  assert.equal(outcomes.length, 2);
+  assert.equal(outcomes[0].errorCode, "content_policy_violation");
+  assert.equal(outcomes[0].httpStatus, 400);
+  assert.equal(outcomes[0].rateLimited, false, "a refusal must not park the account");
+  assert.equal(outcomes[1].httpStatus, 200);
+});
+
+test("content policy refusal (400) stops without burning remaining accounts when nothing succeeds", async () => {
   const acc1 = { email: "a@example.com", password: "p", totp: seed, accessToken: jwt(3600, "a@example.com") };
   const acc2 = { email: "b@example.com", password: "p", totp: seed, accessToken: jwt(3600, "b@example.com") };
   let workerCalls = 0;
@@ -349,6 +384,7 @@ test("content policy refusal (400) stops immediately without burning remaining p
     body: JSON.stringify({ model: "gpt-image-2", prompt: "blocked prompt" }),
   }, {
     read: async () => [acc1, acc2],
+    statsFile: null,
     runWorker: async () => {
       workerCalls++;
       return {
@@ -361,7 +397,7 @@ test("content policy refusal (400) stops immediately without burning remaining p
   });
 
   assert.equal(res.status, 400);
-  assert.equal(workerCalls, 1);
+  assert.equal(workerCalls, 2, "both accounts are tried once");
   const json = await res.json();
   assert.equal(json.error.code, "content_policy_violation");
 });
@@ -466,16 +502,17 @@ test("quota exhaustion is reported to the pool as rate-limited with its reset ti
   assert.equal(outcomes[0].retryAfter, 82800);
 });
 
-test("a genuine content-policy 400 still stops without burning the remaining accounts", async () => {
-  const acc1 = { email: "a@example.com", password: "p", totp: seed, accessToken: jwt(3600, "a@example.com") };
-  const acc2 = { email: "b@example.com", password: "p", totp: seed, accessToken: jwt(3600, "b@example.com") };
+test("a genuine content-policy 400 fails over at most three times, then returns 400", async () => {
+  const accounts = Array.from({ length: 6 }, (_, i) => ({
+    email: `p${i}@example.com`, password: "p", totp: seed, accessToken: jwt(3600, `p${i}@example.com`),
+  }));
   let workerCalls = 0;
 
   const res = await poolFetch(CODEX_BASE + "/images/generations", {
     method: "POST",
     body: JSON.stringify({ model: "gpt-image-2", prompt: "blocked prompt" }),
   }, {
-    read: async () => [acc1, acc2],
+    read: async () => accounts,
     statsFile: null,
     runWorker: async () => {
       workerCalls++;
@@ -489,7 +526,9 @@ test("a genuine content-policy 400 still stops without burning the remaining acc
   });
 
   assert.equal(res.status, 400);
-  assert.equal(workerCalls, 1);
+  assert.equal(workerCalls, 4, "first account plus three failovers, then stop");
+  const json = await res.json();
+  assert.equal(json.error.code, "content_policy_violation");
 });
 
 test("a rate-limited account is parked until its reset instead of leading the queue", async () => {
