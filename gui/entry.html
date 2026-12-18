@@ -3,14 +3,69 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#ff6900">
   <title>GPT号池</title>
   <script src="_magpie/bridge.js"></script>
   <script src="entry.js" defer></script>
   <style>
-    body { font: 14px/1.65 system-ui,sans-serif; display:grid; place-content:center; min-height:80vh; text-align:center; }
-    .pulse { display:block; margin:0 auto 15px; width:25px; height:25px; border:2px solid #7775; border-top-color:#4796eb; border-radius:50%; animation:spin .9s linear infinite }
-    @keyframes spin { to { transform:rotate(360deg) } }
-    p { color:var(--magpie-muted,GrayText) }
+    :root { color-scheme: light dark; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-content: center;
+      padding: 24px;
+      font: 14px/1.65 "MiSans", "MiSans VF", "HarmonyOS Sans SC", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
+      color: #191919;
+      background: radial-gradient(700px 320px at 50% -120px, rgba(255, 105, 0, .12), transparent 70%), #f5f5f7;
+    }
+    main {
+      width: min(340px, 86vw);
+      padding: 30px 26px 26px;
+      text-align: center;
+      background: #ffffff;
+      border: 1px solid rgba(0, 0, 0, .08);
+      border-radius: 28px;
+      box-shadow: 0 14px 36px -22px rgba(16, 24, 40, .28), 0 2px 8px rgba(16, 24, 40, .04);
+    }
+    .pulse {
+      display: block;
+      margin: 0 auto 18px;
+      width: 30px;
+      height: 30px;
+      border: 3px solid rgba(255, 105, 0, .18);
+      border-top-color: #ff6900;
+      border-radius: 50%;
+      animation: spin .85s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    h2 { margin: 0 0 6px; font-size: 19px; font-weight: 760; letter-spacing: -.02em; }
+    p { margin: 0; color: var(--magpie-muted, #8a8f99); font-size: 12.5px; }
+    #retry {
+      margin-top: 16px;
+      padding: 9px 20px;
+      border: 0;
+      border-radius: 999px;
+      background: #ff6900;
+      color: #fff;
+      font: inherit;
+      font-size: 13px;
+      font-weight: 620;
+      cursor: pointer;
+      box-shadow: 0 8px 20px -8px rgba(255, 105, 0, .55);
+    }
+    #retry:active { transform: scale(.97); }
+    @media (prefers-color-scheme: dark) {
+      body {
+        color: #f5f5f7;
+        background: radial-gradient(700px 320px at 50% -120px, rgba(255, 122, 26, .14), transparent 70%), #000000;
+      }
+      main { background: #1c1c1e; border-color: rgba(255, 255, 255, .09); box-shadow: none; }
+      p { color: var(--magpie-muted, #98989d); }
+      #retry { background: #ff7a1a; }
+    }
+    @media (prefers-reduced-motion: reduce) { .pulse { animation-duration: 2s; } }
   </style>
 </head>
 <body>

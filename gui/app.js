@@ -973,9 +973,12 @@
       const info = describeEvent(event);
       const row = el("div", "log-row");
       const slot = event.slot ? ` ${event.slot}` : "";
+      const kind = event.event === "image_call"
+        ? (event.via === "chat" ? "聊天生图" : "生图")
+        : "巡检";
       row.append(
         el("span", "log-time", formatEventTime(event.t)),
-        el("span", "log-slot", (event.event === "image_call" ? "生图" : "巡检") + slot),
+        el("span", "log-slot", kind + slot),
         el("span", "log-" + info.level, info.text),
       );
       return row;

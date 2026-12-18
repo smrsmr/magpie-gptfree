@@ -7,6 +7,8 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GPTFreeGuiPlugin } from "../index.mjs";
+import { PROBE_PNG_BASE64 } from "../lib/chat-to-image.mjs";
+import { saveGeneratedImage } from "../lib/generated-images.mjs";
 
 const seed = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
 const future = () => [
@@ -61,6 +63,7 @@ test("GUI serves a real page with editable TXT-to-textarea flow and no secrets o
   try {
     assert(h.html.includes("GPT号池"));
     assert(h.html.includes("批量导入账号"));
+    assert(h.html.includes("聊天直出图"));
     assert(h.html.includes("导入并授权入池"));
     assert(h.html.includes("skipInvalid"));
     assert(h.html.includes("proxyInput"));
@@ -440,10 +443,13 @@ test("GUI exposes 额度统计 tab, per-account image quota pills, GET /api/stat
     assert(styleCss.includes(".quota-pill"));
     assert(styleCss.includes(".stats-grid"));
     assert(styleCss.includes(".stat-card-active"));
+    assert(styleCss.includes("MiSans"));
+    assert(styleCss.includes("#ff6900"));
     const appJs = await (await fetch(h.base + "assets/app.js")).text();
     assert(appJs.includes('api("stats")'));
     assert(appJs.includes("quotaOnly: true"));
     assert(appJs.includes("生图额度："));
+    assert(appJs.includes('via === "chat"'));
     assert(!appJs.includes("innerHTML"));
     assert(!appJs.includes("localStorage"));
 
@@ -487,6 +493,33 @@ test("GUI exposes 额度统计 tab, per-account image quota pills, GET /api/stat
     assert.equal(st2.json.summary.totalFail, 1);
   } finally {
     await h.close();
+  }
+});
+
+test("GUI serves generated chat images at /media with cross-origin headers and strict names", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "gptfree-media-"));
+  const h = await harness({ generatedImagesRoot: dir });
+  try {
+    const image = await saveGeneratedImage(
+      { b64_json: PROBE_PNG_BASE64, media_type: "image/png" },
+      { root: dir },
+    );
+    const res = await fetch(h.base + "media/" + image.filename, {
+      headers: { Origin: "https://example.com" },
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("content-type"), "image/png");
+    assert.equal(res.headers.get("access-control-allow-origin"), "*");
+    assert.equal(res.headers.get("cross-origin-resource-policy"), "cross-origin");
+    const bytes = Buffer.from(await res.arrayBuffer());
+    assert.equal(bytes.length > 0, true);
+
+    assert.equal((await fetch(h.base + "media/" + encodeURIComponent("../master.key"))).status, 404);
+    assert.equal((await fetch(h.base + "media/unknown.png")).status, 404);
+    assert.equal((await fetch(h.base + "media/" + image.filename, { method: "POST" })).status, 404);
+  } finally {
+    await h.close();
+    await rm(dir, { recursive: true, force: true });
   }
 });
 

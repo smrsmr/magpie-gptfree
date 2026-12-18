@@ -6,7 +6,7 @@
 
 [![Magpie](https://img.shields.io/badge/Magpie-Plugin-3177d9)](https://github.com/yetone/magpie)
 [![license](https://img.shields.io/badge/license-MIT-16845c)](./package.json)
-[![version](https://img.shields.io/badge/version-0.7.0-a36207)](./package.json)
+[![version](https://img.shields.io/badge/version-0.8.0-a36207)](./package.json)
 
 ---
 
@@ -17,7 +17,10 @@
 - **批量导入 & 网页登录授权**：既可以把账号文本一行一个粘进文本框批量导入、直接改错，也支持像普通供应商一样点击「网页登录授权」跳转浏览器或复制链接到任意浏览器授权入池（自动续期并即时探测生图额度）。
 - **多账号真轮询 & 优先号池**：每个账号单独出现在 Magpie 里，可在列表中直接打开「优先使用」开关把常用/高额度账号置顶组成优先号池；支持首选优先、均匀轮转、额度优先三种策略，某个号限流或挂了自动切下一个。
 - **生图真能用**：不只聊天，文生图、改图都能跑，普号的图片额度一样用得上。图片模型覆盖 **GPT Image 2** 与 **GPT Image 2.6 全系列**（`gpt-image-2` / `gpt-image-2.6` / `gpt-image-2.6-flare` / `gpt-image-2.6-sunburst`），2.6 系列还支持生成 GIF 动图。
+- **聊天直出图**：在 Codex / Antigravity 里选中图片模型后，直接像聊天一样输入描述（或附带图片让它改图），插件会把聊天请求转换为生图请求，并在回复里内联显示生成结果。Codex 使用本地绝对路径，Antigravity 等客户端使用本机 `127.0.0.1` 的 `/media/<文件名>` 地址；生成图片保存在 `~/.magpie-gptfree/generated-images`（自动保留最近 200 张）。
+- **模型探测零消耗**：Magpie 的模型探测请求（`hi` / `a dot` 等极小测试请求）会被自动识别并直接返回合成结果，不会进入号池、不会消耗生图额度。
 - **额度看得见**：「我的账号池」每个号旁边直接显示**真实剩余生图额度**；「额度统计」页给你 当前账号 / 可用 / 限流 / 剩余额度 / 成功 / 失败 六个数字。
+- **全新小米 HyperOS 风格界面**：采用 MiSans 字体栈、小米橙 `#FF6900`、大圆角卡片、胶囊分段标签、HyperOS 开关与浅色/深色主题自动适配。
 - **数据不出本机**：凭证加密保存在你自己的电脑上，界面只显示打码邮箱。
 
 > [!IMPORTANT]
@@ -86,6 +89,33 @@ https://github.com/smrsmr/magpie-gptfree
 
 > [!WARNING]
 > **不要提交真实凭证 TXT 到 GitHub，也不要把账号密码 / 2FA / Token 粘贴到公开聊天记录。** 本仓库已忽略 `accounts*.txt`、`pool.enc.json` 等敏感文件。
+
+---
+
+## 聊天直出图怎么用
+
+1. 在 Magpie 里确认已连接 **GPT号池**，并且号池中至少有一个可用账号。
+2. 在 Codex 或 Antigravity 中把模型切换为图片模型（如 `gpt-image-2`、`gpt-image-2.6`）。
+3. 直接在对话框输入你的画面描述，例如「生成一张雨夜霓虹街道的写实照片」，发送即可。
+4. 想改图时，在消息中附带一张图片并写下修改要求（如「把背景换成海边日落」），插件会把它作为图片编辑请求提交。
+5. 生成结果会以 Markdown 图片形式出现在回复中：
+   - **Codex**：使用本地绝对路径（如 `C:/Users/.../generated-images/chat-xxx.png`），由 Codex 原生渲染；
+   - **Antigravity / 其他客户端**：使用插件本地服务地址 `http://127.0.0.1:37986/media/chat-xxx.png`。
+
+> [!NOTE]
+> 图片模型在聊天接口里不支持多轮上下文，每次发送的描述就是本次生图提示词；插件会自动剥离 Codex / Antigravity 附加的环境上下文与技能说明，只把真正的用户输入交给生图模型。
+>
+> 生成图片默认保存在 `~/.magpie-gptfree/generated-images`（Windows 为 `%USERPROFILE%\.magpie-gptfree\generated-images`），文件权限仅当前用户可读，最多保留最近 200 张。`/media/` 只提供符合 `chat-<时间戳>-<随机串>.<扩展名>` 命名规则的已生成图片，不需要会话能力，方便客户端跨源加载。
+
+### 模型探测为什么不会扣额度
+
+Magpie 在测试供应商或刷新模型列表时会发送极小的探测请求（聊天：单条 `hi` + 最多 16 tokens；生图：`a dot` + `low` quality），并且不带真实的客户端标识。插件会识别这些请求：
+
+- 聊天探测直接返回 200 合成的 `OK` 文本（流式/非流式均支持）；
+- 生图探测直接返回 200 合成的 1×1 透明 PNG；
+- 全程不读取号池、不启动生图 Worker、不写入调用统计，因此不会消耗生图额度。
+
+真实 Codex / Antigravity / curl 请求会携带 `X-Magpie-Caller-Agent` 或完整提示词，正常走号池轮询与额度统计。
 
 ---
 

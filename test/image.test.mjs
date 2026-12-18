@@ -18,6 +18,7 @@ import {
   runWebImageWorker,
   supportsGifOutput,
 } from "../lib/chatgpt-web-image.mjs";
+import { PROBE_PNG_BASE64 } from "../lib/chat-to-image.mjs";
 import {
   createInMemoryStatsStore, isAccountRateLimited, readPoolStats, recordImageCall, recordQuotaCheck,
   sanitizeStatsMessage, summarizePoolStats,
@@ -107,16 +108,46 @@ test("image model catalog exposes Magpie host.js @ai-sdk/openai-compatible schem
   assert.equal(models["gpt-image-2"].api.npm, "@ai-sdk/openai-compatible");
 });
 
-test("TestModels chat/completions probe returns 400 pointing to Images API or Responses API", async () => {
-  const imgProbe = await poolFetch(CODEX_BASE + "/chat/completions", {
-    method: "POST",
-    body: JSON.stringify({ model: "gpt-image-2", messages: [{ role: "user", content: "hi" }] }),
-  });
-  assert.equal(imgProbe.status, 400);
-  const imgJson = await imgProbe.json();
-  assert.match(imgJson.error.message, /\/v1\/images\/generations/);
-  assert.match(imgJson.error.message, /\/v1\/images\/edits/);
+test("Magpie TestModels probes for image models return synthetic success without touching the pool", async () => {
+  const forbiddenRead = async () => {
+    throw new Error("model probes must not read the pool or spend image quota");
+  };
 
+  // Chat probe (TestModels sends a one-message "hi" request with fallback header)
+  for (const stream of [false, true]) {
+    const chatProbe = await poolFetch(CODEX_BASE + "/chat/completions", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-magpie-fallback": "1" },
+      body: JSON.stringify({
+        model: "gpt-image-2.6",
+        messages: [{ role: "user", content: "hi" }],
+        max_tokens: 16,
+        ...(stream ? { stream: true } : {}),
+      }),
+    }, { read: forbiddenRead });
+    assert.equal(chatProbe.status, 200);
+    if (stream) {
+      const sse = await chatProbe.text();
+      assert.match(sse, /"content":"OK"/);
+      assert.match(sse, /\[DONE\]/);
+    } else {
+      const json = await chatProbe.json();
+      assert.equal(json.choices[0].message.content, "OK");
+    }
+  }
+
+  // Images probe (fallback when a provider rejects chat for image models)
+  const imageProbe = await poolFetch(CODEX_BASE + "/images/generations", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-magpie-fallback": "1" },
+    body: JSON.stringify({ model: "gpt-image-2.6", prompt: "a dot", n: 1, quality: "low" }),
+  }, { read: forbiddenRead });
+  assert.equal(imageProbe.status, 200);
+  const imageJson = await imageProbe.json();
+  assert.equal(imageJson.data[0].b64_json, PROBE_PNG_BASE64);
+  assert.equal(imageJson.data[0].media_type, "image/png");
+
+  // Text model chat probes still point to the Responses endpoint
   const codexProbe = await poolFetch(CODEX_BASE + "/chat/completions", {
     method: "POST",
     body: JSON.stringify({ model: "gpt-5.6-luna", messages: [{ role: "user", content: "hi" }] }),
@@ -124,6 +155,90 @@ test("TestModels chat/completions probe returns 400 pointing to Images API or Re
   assert.equal(codexProbe.status, 400);
   const codexJson = await codexProbe.json();
   assert.match(codexJson.error.message, /\/v1\/responses/);
+});
+
+test("chat completions for image models generate an image and return Markdown for Codex / Antigravity", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "gptfree-chat-image-"));
+  const acc = { email: "chat@example.com", password: "p", totp: seed, accessToken: jwt(3600, "chat@example.com") };
+  const seen = [];
+  const fakeWorker = async (payload) => {
+    seen.push(payload);
+    return {
+      ok: true,
+      created: 1,
+      data: [{ b64_json: PROBE_PNG_BASE64, media_type: "image/png" }],
+    };
+  };
+  try {
+    // Codex: local absolute path (Codex Desktop resolves it through /api/file)
+    const codexRes = await poolFetch(CODEX_BASE + "/chat/completions", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-magpie-caller-agent": "codex" },
+      body: JSON.stringify({
+        model: "gpt-image-2.6-flare",
+        stream: false,
+        messages: [
+          { role: "system", content: "You are Codex" },
+          { role: "user", content: "<environment_context>\n  <cwd>C:\\work</cwd>\n</environment_context>" },
+          { role: "user", content: "画一只坐在窗台上的橘猫" },
+        ],
+        tools: [{ type: "function", function: { name: "shell" } }],
+      }),
+    }, {
+      read: async () => [acc],
+      statsFile: null,
+      imageRoot: dir,
+      runWorker: fakeWorker,
+    });
+    assert.equal(codexRes.status, 200);
+    const codexJson = await codexRes.json();
+    assert.equal(codexJson.object, "chat.completion");
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0].prompt, "画一只坐在窗台上的橘猫");
+    assert.equal(seen[0].model, "gpt-image-2.6-flare");
+    assert.deepEqual(seen[0].images, []);
+    const codexContent = codexJson.choices[0].message.content;
+    assert.match(codexContent, /^!\[生成图片\]\(/);
+    const localPath = codexContent.slice(codexContent.indexOf("](") + 2, -1);
+    assert.match(localPath, process.platform === "win32" ? /^[A-Za-z]:\// : /^\//);
+    const saved = await readFile(decodeURIComponent(localPath));
+    assert.ok(saved.length > 0);
+
+    // Antigravity: loopback media URL served by the GUI service
+    const antiRes = await poolFetch(CODEX_BASE + "/chat/completions", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-magpie-caller-agent": "antigravity" },
+      body: JSON.stringify({
+        model: "gpt-image-2.6",
+        stream: true,
+        messages: [{
+          role: "user",
+          content: [
+            { type: "text", text: "把背景换成海滩" },
+            { type: "image_url", image_url: { url: `data:image/png;base64,${PROBE_PNG_BASE64}` } },
+          ],
+        }],
+      }),
+    }, {
+      read: async () => [acc],
+      statsFile: null,
+      imageRoot: dir,
+      mediaBaseUrl: "http://127.0.0.1:37986",
+      runWorker: fakeWorker,
+    });
+    assert.equal(antiRes.status, 200);
+    assert.match(antiRes.headers.get("content-type") || "", /text\/event-stream/);
+    const sse = await antiRes.text();
+    assert.match(sse, /http:\/\/127\.0\.0\.1:37986\/media\/chat-[^)]+\.png/);
+    assert.match(sse, /\[DONE\]/);
+    assert.equal(seen.length, 2);
+    assert.equal(seen[1].prompt, "把背景换成海滩");
+    assert.equal(seen[1].images.length, 1);
+    assert.equal(seen[1].images[0].mime_type, "image/png");
+    assert.equal(seen[1].images[0].filename, "input_1.png");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 test("parseImageRequest parses both JSON generations and multipart/form-data edits with image[], mask, and markup", async () => {

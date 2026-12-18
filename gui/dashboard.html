@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="gptfree-session" content="__GPTFREE_SESSION__">
+  <meta name="theme-color" content="#ff6900">
   <title>GPT号池 · 多账号批量导入与管理</title>
   <link rel="stylesheet" href="assets/style.css">
   <script src="assets/app.js" defer></script>
@@ -13,8 +14,10 @@
     <header class="header">
       <div class="brand">
         <span class="brand-icon" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="42" height="42" fill="none"><defs><linearGradient id="gptpool-bg" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#14B88A"/><stop offset="55%" stop-color="#0E9472"/><stop offset="100%" stop-color="#096B57"/></linearGradient><linearGradient id="gptpool-ring" x1="15" y1="15" x2="49" y2="49" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.95"/><stop offset="100%" stop-color="#CCFBF1" stop-opacity="0.6"/></linearGradient></defs><rect x="2" y="2" width="60" height="60" rx="16" fill="url(#gptpool-bg)"/><rect x="3" y="3" width="58" height="58" rx="15" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="1.5"/><circle cx="32" cy="32" r="17.5" stroke="url(#gptpool-ring)" stroke-width="2.75" stroke-dasharray="26 10.652" stroke-linecap="round" transform="rotate(-72.56 32 32)"/><path d="M32 22C33.3 28.1 35.9 30.7 42 32C35.9 33.3 33.3 35.9 32 42C30.7 35.9 28.1 33.3 22 32C28.1 30.7 30.7 28.1 32 22Z" fill="#FFFFFF"/><circle cx="32" cy="14.5" r="4.8" fill="#FDE047" stroke="#0B7B60" stroke-width="2"/><circle cx="47.155" cy="40.75" r="4.4" fill="#FFFFFF" stroke="#0B745B" stroke-width="2"/><circle cx="16.845" cy="40.75" r="4.4" fill="#FFFFFF" stroke="#0B745B" stroke-width="2"/></svg></span>
-        <div><div class="brand-title">GPT号池 <span class="light-title">多账号批量导入与管理</span></div>
-          <div class="brand-sub">本地加密号池 · 文本框编辑修正 · 每个账号独立同步到 Providers</div></div>
+        <div>
+          <div class="brand-title">GPT号池 <span class="light-title">多账号批量导入与管理</span></div>
+          <div class="brand-sub">本地加密号池 · 文本框编辑修正 · 每个账号独立同步到 Providers</div>
+        </div>
       </div>
       <span class="secure-pill"><span class="status-dot"></span> 本地运行</span>
     </header>
@@ -23,6 +26,20 @@
         <div class="eyebrow">GPT ACCOUNT POOL</div>
         <h1>批量导入与号池管理</h1>
         <p>选择 TXT 文件或直接粘贴多行账号进入下方编辑框，可随时编辑修正格式异常行；所有入池账号会自动分别同步到 Magpie Providers 供多账号轮询与故障转移。</p>
+        <div class="feature-grid" aria-label="核心能力">
+          <div class="feature-card">
+            <span class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="4"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M21 15l-4.5-4.5L9 18"/></svg></span>
+            <div><strong>聊天直出图</strong><span class="feature-desc">在 Codex / Antigravity 选中图片模型，直接输入描述即可内联出图</span></div>
+          </div>
+          <div class="feature-card">
+            <span class="feature-icon green" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6l7-3z"/><path d="M9 12l2 2 4-4"/></svg></span>
+            <div><strong>探测零消耗</strong><span class="feature-desc">自动识别 Magpie 模型探测请求并直接返回合成结果，不扣生图额度</span></div>
+          </div>
+          <div class="feature-card">
+            <span class="feature-icon blue" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M4 12h16M4 17h10"/><circle cx="18" cy="17" r="3"/></svg></span>
+            <div><strong>多账号轮询</strong><span class="feature-desc">优先号池、均匀轮转与额度优先策略，限流自动切换下一个账号</span></div>
+          </div>
+        </div>
       </section>
       <div class="tabs" role="tablist" aria-label="功能">
         <button type="button" role="tab" class="tab active" aria-selected="true" data-tab="import">批量导入</button>
@@ -75,8 +92,11 @@
         <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="选择或拖入 TXT 文件到文本框">
           <div class="file-row">
             <div>
-              <div class="drop-title">选择或拖入 .txt 账号文件（加载后可在下方直接编辑）</div>
-              <div id="fileName" class="muted">文件内容会直接填入下方文本框；若某行格式不对可直接改好后再导入</div>
+              <span class="drop-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5"/><path d="M4 15v2.5A2.5 2.5 0 006.5 20h11a2.5 2.5 0 002.5-2.5V15"/></svg></span>
+              <div>
+                <div class="drop-title">选择或拖入 .txt 账号文件（加载后可在下方直接编辑）</div>
+                <div id="fileName" class="muted">文件内容会直接填入下方文本框；若某行格式不对可直接改好后再导入</div>
+              </div>
             </div>
             <button id="selectFile" type="button" class="btn secondary">选择 TXT 文件</button>
           </div>
@@ -168,33 +188,33 @@
           <input id="statsProxyInput" type="url" class="pool-proxy" spellcheck="false" autocomplete="off" aria-label="额度检测代理地址" placeholder="检测代理（可选）如 http://127.0.0.1:7890">
         </div>
         <div class="stats-grid" id="statsCards" aria-label="额度统计概览">
-          <article class="stat-card">
-            <div class="stat-heading"><span>当前账号</span><span class="stat-icon" aria-hidden="true">◉</span></div>
+          <article class="stat-card stat-card-total">
+            <div class="stat-heading"><span>当前账号</span><span class="stat-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4.5 20a7.5 7.5 0 0115 0"/></svg></span></div>
             <strong id="statTotalAccounts">0</strong>
             <span class="stat-note">号池中已入池账号数</span>
           </article>
           <article class="stat-card stat-card-active">
-            <div class="stat-heading"><span>可用账号</span><span class="stat-icon" aria-hidden="true">✓</span></div>
+            <div class="stat-heading"><span>可用账号</span><span class="stat-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6l7-3z"/><path d="M9 12l2 2 4-4"/></svg></span></div>
             <strong id="statActiveAccounts">0</strong>
             <span class="stat-note">Token 有效且有剩余生图额度</span>
           </article>
-          <article class="stat-card">
-            <div class="stat-heading"><span>限流账号</span><span class="stat-icon" aria-hidden="true">◷</span></div>
+          <article class="stat-card stat-card-limited">
+            <div class="stat-heading"><span>限流账号</span><span class="stat-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span></div>
             <strong id="statLimitedAccounts">0</strong>
             <span class="stat-note">剩余额度为 0 或触发限流</span>
           </article>
-          <article class="stat-card">
-            <div class="stat-heading"><span>剩余额度</span><span class="stat-icon" aria-hidden="true">▦</span></div>
+          <article class="stat-card stat-card-quota">
+            <div class="stat-heading"><span>剩余额度</span><span class="stat-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l2.4 5.6L20 11l-5.6 2.4L12 19l-2.4-5.6L4 11l5.6-2.4L12 3z"/></svg></span></div>
             <strong id="statTotalQuota">0</strong>
             <span class="stat-note" id="statQuotaNote">从上游状态接口读取</span>
           </article>
-          <article class="stat-card">
-            <div class="stat-heading"><span>成功调用</span><span class="stat-icon" aria-hidden="true">↗</span></div>
+          <article class="stat-card stat-card-success">
+            <div class="stat-heading"><span>成功调用</span><span class="stat-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 13l4 4L19 7"/></svg></span></div>
             <strong id="statTotalSuccess">0</strong>
             <span class="stat-note">本机累计生图成功次数</span>
           </article>
-          <article class="stat-card">
-            <div class="stat-heading"><span>失败调用</span><span class="stat-icon" aria-hidden="true">!</span></div>
+          <article class="stat-card stat-card-fail">
+            <div class="stat-heading"><span>失败调用</span><span class="stat-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16.5v.01"/></svg></span></div>
             <strong id="statTotalFail">0</strong>
             <span class="stat-note">本机累计生图失败次数</span>
           </article>
