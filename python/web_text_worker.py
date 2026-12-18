@@ -37,6 +37,11 @@ from image_worker import (
 MAX_STDIN_BYTES = 16 * 1024 * 1024
 DEFAULT_WEB_TEXT_MODEL = "gpt-5.6-luna"
 VALID_THINKING_EFFORTS = {"low", "medium", "high", "xhigh"}
+# ChatGPT Web /backend-api/f/conversation/prepare rejects low/medium/high with
+# 422 {"detail": "Invalid conversation body"}; only xhigh is accepted. Omit
+# unsupported values so clients that always send a reasoning effort (Codex,
+# Antigravity) do not fail before the conversation is created.
+WEB_SUPPORTED_THINKING_EFFORTS = {"xhigh"}
 ALLOWED_ROLES = {"system", "developer", "user", "assistant"}
 
 
@@ -56,6 +61,11 @@ def normalize_thinking_effort(effort: Any) -> str:
     if val in VALID_THINKING_EFFORTS:
         return val
     return ""
+
+
+def web_thinking_effort(effort: Any) -> str:
+    normalized = normalize_thinking_effort(effort)
+    return normalized if normalized in WEB_SUPPORTED_THINKING_EFFORTS else ""
 
 
 def normalize_web_messages(
@@ -422,7 +432,7 @@ class OpenAIWebTextClient(OpenAIWebImageClient):
         requirements: Any,
     ) -> tuple[str, str]:
         path = "/backend-api/f/conversation/prepare"
-        current_effort = thinking_effort
+        current_effort = web_thinking_effort(thinking_effort)
 
         for attempt in range(2):
             payload: Dict[str, Any] = {
@@ -454,12 +464,9 @@ class OpenAIWebTextClient(OpenAIWebImageClient):
                 json=payload,
                 timeout=60,
             )
-            if (
-                attempt == 0
-                and current_effort
-                and response.status_code in (400, 422)
-                and "thinking_effort" in str(getattr(response, "text", "") or "").lower()
-            ):
+            if attempt == 0 and current_effort and response.status_code in (400, 422):
+                # The real endpoint returns a generic "Invalid conversation
+                # body" detail when an effort value is unsupported.
                 current_effort = ""
                 continue
             self._ensure_ok(response, path)
@@ -480,7 +487,7 @@ class OpenAIWebTextClient(OpenAIWebImageClient):
         on_delta: Optional[Callable[[str, str], None]] = None,
     ) -> Dict[str, Any]:
         upstream_model = normalize_web_text_model(model)
-        effort = normalize_thinking_effort(thinking_effort)
+        effort = web_thinking_effort(thinking_effort)
         web_messages, assistant_history, last_user_text, input_ids = normalize_web_messages(messages)
 
         self._bootstrap()
@@ -545,12 +552,7 @@ class OpenAIWebTextClient(OpenAIWebImageClient):
                 timeout=stream_timeout,
                 stream=True,
             )
-            if (
-                attempt == 0
-                and effort
-                and candidate.status_code in (400, 422)
-                and "thinking_effort" in str(getattr(candidate, "text", "") or "").lower()
-            ):
+            if attempt == 0 and effort and candidate.status_code in (400, 422):
                 candidate.close()
                 effort = ""
                 continue

@@ -86,6 +86,9 @@ class WebTextWorkerTests(unittest.TestCase):
         self.assertEqual(web_text_worker.normalize_thinking_effort("minimal"), "")
         self.assertEqual(web_text_worker.normalize_thinking_effort("MAX"), "xhigh")
         self.assertEqual(web_text_worker.normalize_thinking_effort("high"), "high")
+        self.assertEqual(web_text_worker.web_thinking_effort("medium"), "")
+        self.assertEqual(web_text_worker.web_thinking_effort("high"), "")
+        self.assertEqual(web_text_worker.web_thinking_effort("max"), "xhigh")
 
         web_msgs, history, last_user, input_ids = web_text_worker.normalize_web_messages([
             {"role": "developer", "content": "Be brief."},
@@ -216,8 +219,8 @@ class WebTextWorkerTests(unittest.TestCase):
                 conv_calls.append(req_json)
                 if "thinking_effort" in req_json:
                     return FakeResponse(
-                        status_code=400,
-                        json_data={"detail": "thinking_effort is not supported for this model"},
+                        status_code=422,
+                        json_data={"detail": "Invalid conversation body"},
                     )
                 self.assertEqual(kwargs["headers"].get("X-Conduit-Token"), "conduit-abc")
                 self.assertTrue(req_json.get("history_and_training_disabled"))
@@ -254,7 +257,7 @@ class WebTextWorkerTests(unittest.TestCase):
             {
                 "access_token": "tok-1",
                 "model": "gpt-5.6-luna",
-                "thinking_effort": "high",
+                "thinking_effort": "max",
                 "messages": [{"role": "user", "content": "Greet me"}],
             },
             session=session,
@@ -264,8 +267,100 @@ class WebTextWorkerTests(unittest.TestCase):
         self.assertEqual(deltas, ["Hello", " world"])
         self.assertEqual(res["text"], "Hello world")
         self.assertEqual(len(conv_calls), 2)
-        self.assertEqual(conv_calls[0].get("thinking_effort"), "high")
+        self.assertEqual(conv_calls[0].get("thinking_effort"), "xhigh")
         self.assertNotIn("thinking_effort", conv_calls[1])
+
+    def test_unsupported_effort_values_are_omitted_for_web_text(self) -> None:
+        prepare_calls: list[dict] = []
+        conv_calls: list[dict] = []
+
+        def handler(method: str, url: str, kwargs: dict):
+            if method == "GET" and url == "https://chatgpt.com/":
+                return FakeResponse(status_code=200, cookies={"oai-did": "did-1"})
+            if url.endswith("/backend-api/sentinel/chat-requirements/prepare"):
+                return FakeResponse(status_code=200, json_data={"prepare_token": "prep-1"})
+            if url.endswith("/backend-api/sentinel/chat-requirements/finalize"):
+                return FakeResponse(status_code=200, json_data={"token": "final-1"})
+            if url.endswith("/backend-api/f/conversation/prepare"):
+                prepare_calls.append(kwargs.get("json") or {})
+                return FakeResponse(status_code=200, json_data={"conduit_token": "conduit-abc"})
+            if url.endswith("/backend-api/f/conversation"):
+                conv_calls.append(kwargs.get("json") or {})
+                return FakeResponse(
+                    status_code=200,
+                    lines=_sse_lines([
+                        "v1",
+                        {"v": {"message": {"id": "m1", "author": {"role": "assistant"}, "content": {"content_type": "text", "parts": [""]}}}},
+                        {"o": "patch", "v": [{"p": "/message/content/parts/0", "o": "append", "v": "OK"}]},
+                        "[DONE]",
+                    ]),
+                )
+            raise AssertionError(f"Unexpected call: {method} {url}")
+
+        res = web_text_worker.handle_text_payload(
+            {
+                "access_token": "tok-1",
+                "model": "gpt-6-luna",
+                "thinking_effort": "medium",
+                "messages": [{"role": "user", "content": "Hi"}],
+            },
+            session=FakeSession(handler),
+        )
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["text"], "OK")
+        self.assertEqual(len(prepare_calls), 1)
+        self.assertEqual(len(conv_calls), 1)
+        self.assertNotIn("thinking_effort", prepare_calls[0])
+        self.assertNotIn("thinking_effort", conv_calls[0])
+
+    def test_prepare_retries_without_effort_on_generic_422(self) -> None:
+        prepare_calls: list[dict] = []
+        conv_calls: list[dict] = []
+
+        def handler(method: str, url: str, kwargs: dict):
+            if method == "GET" and url == "https://chatgpt.com/":
+                return FakeResponse(status_code=200, cookies={"oai-did": "did-1"})
+            if url.endswith("/backend-api/sentinel/chat-requirements/prepare"):
+                return FakeResponse(status_code=200, json_data={"prepare_token": "prep-1"})
+            if url.endswith("/backend-api/sentinel/chat-requirements/finalize"):
+                return FakeResponse(status_code=200, json_data={"token": "final-1"})
+            if url.endswith("/backend-api/f/conversation/prepare"):
+                req_json = kwargs.get("json") or {}
+                prepare_calls.append(req_json)
+                if "thinking_effort" in req_json:
+                    return FakeResponse(
+                        status_code=422,
+                        json_data={"detail": "Invalid conversation body"},
+                    )
+                return FakeResponse(status_code=200, json_data={"conduit_token": "conduit-abc"})
+            if url.endswith("/backend-api/f/conversation"):
+                conv_calls.append(kwargs.get("json") or {})
+                return FakeResponse(
+                    status_code=200,
+                    lines=_sse_lines([
+                        "v1",
+                        {"v": {"message": {"id": "m1", "author": {"role": "assistant"}, "content": {"content_type": "text", "parts": [""]}}}},
+                        {"o": "patch", "v": [{"p": "/message/content/parts/0", "o": "append", "v": "OK"}]},
+                        "[DONE]",
+                    ]),
+                )
+            raise AssertionError(f"Unexpected call: {method} {url}")
+
+        res = web_text_worker.handle_text_payload(
+            {
+                "access_token": "tok-1",
+                "model": "gpt-6-t-mini",
+                "thinking_effort": "max",
+                "messages": [{"role": "user", "content": "Hi"}],
+            },
+            session=FakeSession(handler),
+        )
+        self.assertTrue(res["ok"])
+        self.assertEqual(len(prepare_calls), 2)
+        self.assertEqual(prepare_calls[0].get("thinking_effort"), "xhigh")
+        self.assertNotIn("thinking_effort", prepare_calls[1])
+        self.assertEqual(len(conv_calls), 1)
+        self.assertNotIn("thinking_effort", conv_calls[0])
 
     def test_error_mapping_401_and_429_and_sse_rate_limit(self) -> None:
         def rate_limit_handler(method: str, url: str, kwargs: dict):
