@@ -111,38 +111,62 @@ button:disabled { opacity: .5; cursor: not-allowed; }
   justify-content: space-between;
   align-items: center;
   gap: 16px;
-  padding: 4px 2px 18px;
+  padding: 16px 24px;
+  margin-bottom: 14px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-sm);
 }
-.brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.brand { display: flex; align-items: center; gap: 13px; min-width: 0; }
 .brand-icon {
-  width: 44px;
-  height: 44px;
+  width: 46px;
+  height: 46px;
   display: inline-grid;
   place-items: center;
-  border-radius: 14px;
+  border-radius: 15px;
   background: transparent;
   overflow: hidden;
   flex: 0 0 auto;
-  box-shadow: 0 6px 16px -8px rgba(10, 157, 92, .55);
+  box-shadow: 0 6px 16px -9px rgba(0, 0, 0, .35);
 }
 .brand-icon svg { width: 100%; height: 100%; display: block; }
-.brand-title { font-size: 19px; font-weight: 760; line-height: 1.3; letter-spacing: -.02em; }
-.light-title { font-weight: 500; color: var(--muted); font-size: 14px; margin-left: 4px; }
+.brand-title {
+  font-size: 20px;
+  font-weight: 780;
+  line-height: 1.3;
+  letter-spacing: -.02em;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.light-title {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--bg-soft);
+  color: var(--muted);
+  font-weight: 600;
+  font-size: 11.5px;
+  letter-spacing: 0;
+  line-height: 1.5;
+}
 .brand-sub, .muted, .footnote { color: var(--muted); }
-.brand-sub { font-size: 12px; margin-top: 2px; }
+.brand-sub { font-size: 12px; margin-top: 3px; }
 .secure-pill {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  border: 1px solid var(--line);
-  background: var(--card);
+  border: 1px solid var(--active-card-border);
+  background: var(--good-bg);
   border-radius: 999px;
   padding: 7px 14px;
   font-size: 12px;
-  font-weight: 560;
-  color: var(--text-2);
+  font-weight: 620;
+  color: var(--good);
   white-space: nowrap;
-  box-shadow: var(--shadow-sm);
 }
 .status-dot {
   display: inline-block;
@@ -154,7 +178,14 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 }
 
 /* --- Hero ---------------------------------------------------------------- */
-.hero { padding: 14px 2px 20px; }
+.hero {
+  padding: 24px 24px 22px;
+  margin-bottom: 16px;
+  background: linear-gradient(135deg, var(--accent-weak), transparent 65%), var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-sm);
+}
 .eyebrow {
   display: inline-flex;
   align-items: center;
@@ -209,12 +240,12 @@ h1 {
 
 /* --- Segmented tabs ------------------------------------------------------ */
 .tabs {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 4px;
+  width: 100%;
   padding: 4px;
-  margin: 0 0 18px;
-  max-width: 100%;
+  margin: 0 0 16px;
   overflow-x: auto;
   background: var(--bg-soft);
   border-radius: 999px;
@@ -224,8 +255,10 @@ h1 {
 .tab {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 4px;
-  padding: 9px 18px;
+  flex: 1 0 auto;
+  padding: 10px 16px;
   border: 0;
   border-radius: 999px;
   background: transparent;
@@ -250,7 +283,7 @@ h1 {
   background: var(--card);
   box-shadow: var(--shadow);
   border-radius: var(--radius-xl);
-  padding: 26px;
+  padding: 24px;
 }
 .section-head {
   display: flex;
@@ -881,10 +914,12 @@ footer { text-align: center; margin-top: 20px; color: var(--muted); font-size: 1
 }
 @media (max-width: 680px) {
   body { padding: 16px 13px 28px; }
+  .header { padding: 14px 16px; border-radius: var(--radius-lg); }
+  .hero { padding: 18px 16px; border-radius: var(--radius-lg); }
   .panel { padding: 17px; border-radius: var(--radius-lg); }
+  .brand-title { font-size: 17px; }
   .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .stats strong { font-size: 19px; }
-  .header { padding-bottom: 14px; }
   .section-head { align-items: flex-start; }
   .secure-pill { font-size: 10.5px; padding: 6px 10px; }
   .inline-check { margin-left: 0; }
