@@ -34,6 +34,40 @@
     failed: "授权失败",
   };
   let preview = null, previewSource = "", lastSeq = 0, polling = null, busy = false, poolBusy = false, checkingDraft = false, activeTab = "import";
+  const ACCOUNT_FILTERS = [
+    { id: "all", label: "全部" },
+    { id: "available", label: "可用" },
+    { id: "limited", label: "限流" },
+    { id: "unchecked", label: "待检测" },
+    { id: "error", label: "查询失败" },
+    { id: "needs_renew", label: "需续期" },
+    { id: "priority", label: "优先" },
+  ];
+  const ACCOUNT_SORTS = [
+    { id: "default", label: "默认排序（优先在前）" },
+    { id: "quota_desc", label: "额度从高到低" },
+    { id: "quota_asc", label: "额度从低到高" },
+    { id: "checked_desc", label: "最近检测" },
+    { id: "used_desc", label: "最近使用" },
+    { id: "success_desc", label: "成功次数最多" },
+    { id: "fail_desc", label: "失败次数最多" },
+    { id: "name", label: "按账号名" },
+  ];
+  const accountView = {
+    query: "",
+    filter: "all",
+    sort: "default",
+    page: 1,
+    pageSize: 20,
+    selected: new Set(),
+  };
+  let latestAccounts = [];
+  let latestQuotaStats = {};
+  let latestPoolData = null;
+  let accountControls = [];
+  let bulkRemoveArmed = false;
+  let bulkRemoveArmedKey = "";
+  let bulkRemoveTimer = null;
   const jobStates = new Map();
   const rowMessages = new Map();
   // Magpie restarts its plugin host about once an hour (community plugin
@@ -331,6 +365,35 @@
     const d = new Date(iso);
     return Number.isNaN(d.getTime()) ? "" : prefix + d.toLocaleString();
   }
+  function formatRelativeTime(iso) {
+    if (!iso) return "";
+    const ms = Date.parse(iso);
+    if (!Number.isFinite(ms)) return "";
+    const diff = Date.now() - ms;
+    if (diff < 0) return formatTime(iso, "");
+    const sec = Math.floor(diff / 1000);
+    if (sec < 45) return "刚刚";
+    const min = Math.floor(sec / 60);
+    if (min < 60) return Math.max(1, min) + " 分钟前";
+    const hr = Math.floor(min / 60);
+    if (hr < 24) return hr + " 小时前";
+    const day = Math.floor(hr / 24);
+    if (day < 7) return day + " 天前";
+    return formatTime(iso, "");
+  }
+  function formatTimeUntil(iso) {
+    if (!iso) return "";
+    const ms = Date.parse(iso);
+    if (!Number.isFinite(ms)) return "";
+    const diff = ms - Date.now();
+    if (diff <= 0) return "已到期";
+    const min = Math.ceil(diff / 60000);
+    if (min < 60) return min + " 分钟后";
+    const hr = Math.floor(min / 60);
+    if (hr < 24) return hr + " 小时后";
+    const day = Math.floor(hr / 24);
+    return day + " 天后";
+  }
   function quotaBadgeInfo(account) {
     const status = account.quotaStatus || (typeof account.imageQuota === "number"
       ? (account.imageQuota === 0 ? "limited" : "available")
@@ -341,6 +404,8 @@
         pillText: "生图额度：" + account.imageQuota,
         statusLabel: "可用",
         quotaCell: String(account.imageQuota),
+        big: String(account.imageQuota),
+        tileLabel: "剩余额度",
         title: account.quotaCheckedAt ? formatTime(account.quotaCheckedAt, "检测于 ") : "上游返回的剩余生图额度",
       };
     }
@@ -350,6 +415,8 @@
         pillText: account.cooldownExpired ? "冷却到期 · 待检测 (0)" : "已限流 · 剩余 0",
         statusLabel: account.cooldownExpired ? "待复检" : "限流中",
         quotaCell: "0",
+        big: "0",
+        tileLabel: account.cooldownExpired ? "待复检" : "限流中",
         title: account.quotaResetAt ? formatTime(account.quotaResetAt, "预计恢复 ") : "上游返回剩余额度为 0",
       };
     }
@@ -361,6 +428,8 @@
           : "生图额度：需先续期",
         statusLabel: "需续期",
         quotaCell: typeof account.imageQuota === "number" ? String(account.imageQuota) : "—",
+        big: typeof account.imageQuota === "number" ? String(account.imageQuota) : "—",
+        tileLabel: "需续期",
         title: "Token 已过期，需重新授权后再检测生图额度",
       };
     }
@@ -370,6 +439,8 @@
         pillText: "无可用 Token",
         statusLabel: "不可用",
         quotaCell: "—",
+        big: "—",
+        tileLabel: "不可用",
         title: "缺失或异常 Token，请检测/刷新授权",
       };
     }
@@ -379,6 +450,8 @@
         pillText: "额度查询失败",
         statusLabel: "查询失败",
         quotaCell: "失败",
+        big: "!",
+        tileLabel: "查询失败",
         title: account.quotaError || "查询 ChatGPT Web 生图额度失败",
       };
     }
@@ -387,16 +460,694 @@
       pillText: "生图额度：待检测",
       statusLabel: "待检测",
       quotaCell: "待检测",
+      big: "—",
+      tileLabel: "待检测",
       title: "尚未向 chatgpt.com 查询生图额度，点击检测/刷新获取真实额度",
     };
   }
+  const QUOTA_STATUS_WORDS = {
+    available: "可用",
+    limited: "限流",
+    unchecked: "待检测",
+    error: "查询失败",
+    needs_renew: "需续期",
+    unavailable: "不可用",
+  };
+  function matchesAccountFilter(account, filter) {
+    if (filter === "all") return true;
+    if (filter === "priority") return account.priority === true;
+    if (filter === "needs_renew") return account.quotaStatus === "needs_renew" || account.quotaStatus === "unavailable";
+    return account.quotaStatus === filter;
+  }
+  function filterCounts() {
+    const counts = { all: latestAccounts.length };
+    for (const f of ACCOUNT_FILTERS) {
+      if (f.id !== "all") counts[f.id] = 0;
+    }
+    for (const account of latestAccounts) {
+      for (const f of ACCOUNT_FILTERS) {
+        if (f.id !== "all" && matchesAccountFilter(account, f.id)) counts[f.id]++;
+      }
+    }
+    return counts;
+  }
+  function quotaSortValue(account) {
+    return typeof account.imageQuota === "number" && Number.isFinite(account.imageQuota)
+      ? account.imageQuota : -1;
+  }
+  function sortAccountsForView(list) {
+    const sorted = list.slice();
+    const timeOf = (value) => {
+      const ms = Date.parse(value || "");
+      return Number.isFinite(ms) ? ms : 0;
+    };
+    switch (accountView.sort) {
+      case "quota_desc":
+        sorted.sort((a, b) => {
+          const qa = quotaSortValue(a), qb = quotaSortValue(b);
+          if (qa < 0 && qb < 0) return 0;
+          if (qa < 0) return 1;
+          if (qb < 0) return -1;
+          return qb - qa;
+        });
+        break;
+      case "quota_asc":
+        sorted.sort((a, b) => {
+          const qa = quotaSortValue(a), qb = quotaSortValue(b);
+          if (qa < 0 && qb < 0) return 0;
+          if (qa < 0) return 1;
+          if (qb < 0) return -1;
+          return qa - qb;
+        });
+        break;
+      case "checked_desc":
+        sorted.sort((a, b) => timeOf(b.quotaCheckedAt) - timeOf(a.quotaCheckedAt));
+        break;
+      case "used_desc":
+        sorted.sort((a, b) => timeOf(b.lastUsedAt) - timeOf(a.lastUsedAt));
+        break;
+      case "success_desc":
+        sorted.sort((a, b) => (b.successCalls || 0) - (a.successCalls || 0));
+        break;
+      case "fail_desc":
+        sorted.sort((a, b) => (b.failCalls || 0) - (a.failCalls || 0));
+        break;
+      case "name":
+        sorted.sort((a, b) => String(a.slotLabel || "").localeCompare(String(b.slotLabel || ""), "zh-CN"));
+        break;
+      default:
+        break;
+    }
+    return sorted;
+  }
+  function filteredAccounts() {
+    const q = accountView.query.trim().toLowerCase();
+    const list = latestAccounts.filter((account) => {
+      if (!matchesAccountFilter(account, accountView.filter)) return false;
+      if (!q) return true;
+      const hay = [
+        account.slotLabel, account.slotTag, account.email, account.planType,
+        account.authType, QUOTA_STATUS_WORDS[account.quotaStatus] || account.quotaStatus,
+        account.priority ? "优先" : "",
+      ].filter(Boolean).join(" ").toLowerCase();
+      return hay.includes(q);
+    });
+    return sortAccountsForView(list);
+  }
+  function pagedAccounts(list) {
+    const size = Math.max(1, Number(accountView.pageSize) || 20);
+    const totalPages = Math.max(1, Math.ceil(list.length / size));
+    const page = Math.min(Math.max(1, accountView.page), totalPages);
+    accountView.page = page;
+    const start = (page - 1) * size;
+    return { page, totalPages, start, items: list.slice(start, start + size) };
+  }
+  function setAccountFilter(filter) {
+    accountView.filter = filter;
+    accountView.page = 1;
+    syncAccountControls();
+    renderAccountLists();
+  }
+  function setAccountSort(sort) {
+    accountView.sort = sort;
+    accountView.page = 1;
+    syncAccountControls();
+    renderAccountLists();
+  }
+  function buildAccountControls(containerId, prefix) {
+    const host = $(containerId);
+    if (!host) return;
+    const chips = el("div", "filter-chips");
+    for (const f of ACCOUNT_FILTERS) {
+      const btn = el("button", "filter-chip");
+      btn.type = "button";
+      btn.dataset.filter = f.id;
+      btn.setAttribute("aria-pressed", "false");
+      btn.append(el("span", "", f.label), el("span", "chip-count", "0"));
+      btn.addEventListener("click", () => setAccountFilter(f.id));
+      chips.append(btn);
+    }
+    const tools = el("div", "account-tools");
+    const searchBox = el("label", "search-box");
+    searchBox.append(el("span", "search-icon", "⌕"));
+    const search = el("input", "search-input");
+    search.type = "search";
+    search.placeholder = "搜索脱敏邮箱 / 槽位 / 状态";
+    search.setAttribute("aria-label", "搜索账号");
+    search.value = accountView.query;
+    search.addEventListener("input", () => {
+      accountView.query = search.value;
+      accountView.page = 1;
+      syncAccountControls();
+      renderAccountLists();
+    });
+    searchBox.append(search);
+    const sort = el("select", "toolbar-select");
+    sort.setAttribute("aria-label", "排序方式");
+    for (const s of ACCOUNT_SORTS) {
+      const opt = el("option", "", s.label);
+      opt.value = s.id;
+      sort.append(opt);
+    }
+    sort.value = accountView.sort;
+    sort.addEventListener("change", () => setAccountSort(sort.value));
+    const pageSize = el("select", "toolbar-select");
+    pageSize.setAttribute("aria-label", "每页数量");
+    for (const n of [10, 20, 50, 100]) {
+      const opt = el("option", "", "每页 " + n + " 条");
+      opt.value = String(n);
+      pageSize.append(opt);
+    }
+    pageSize.value = String(accountView.pageSize);
+    pageSize.addEventListener("change", () => {
+      accountView.pageSize = Number(pageSize.value) || 20;
+      accountView.page = 1;
+      syncAccountControls();
+      renderAccountLists();
+    });
+    tools.append(searchBox, sort, pageSize);
+    host.replaceChildren(chips, tools);
+    accountControls.push({ prefix, chips, search, sort, pageSize });
+    const selectPage = $(prefix + "SelectPage");
+    if (selectPage) {
+      selectPage.addEventListener("change", () => {
+        const { items } = pagedAccounts(filteredAccounts());
+        for (const account of items) {
+          if (selectPage.checked) accountView.selected.add(account.id);
+          else accountView.selected.delete(account.id);
+        }
+        updateSelectionUI();
+      });
+    }
+  }
+  function syncStatCardSelection() {
+    const cards = document.querySelectorAll("#statsCards .stat-card");
+    if (!cards.length) return;
+    const filter = accountView.filter;
+    const sort = accountView.sort;
+    let activeCard = null;
+    if (filter === "available") activeCard = document.querySelector('#statsCards .stat-card[data-stat-filter="available"]');
+    else if (filter === "limited") activeCard = document.querySelector('#statsCards .stat-card[data-stat-filter="limited"]');
+    else if (filter === "all") {
+      if (sort === "success_desc") activeCard = document.querySelector('#statsCards .stat-card[data-stat-sort="success_desc"]');
+      else if (sort === "fail_desc") activeCard = document.querySelector('#statsCards .stat-card[data-stat-sort="fail_desc"]');
+      else if (sort === "quota_desc") activeCard = document.querySelector('#statsCards .stat-card[data-stat-sort="quota_desc"]');
+      else if (sort === "default") activeCard = document.querySelector('#statsCards .stat-card[data-stat-filter="all"]:not([data-stat-sort])');
+    }
+    for (const card of cards) {
+      const on = card === activeCard;
+      card.classList.toggle("stat-card-active", on);
+      card.setAttribute("aria-pressed", on ? "true" : "false");
+    }
+  }
+  function syncAccountControls() {
+    const counts = filterCounts();
+    for (const control of accountControls) {
+      if (control.search.value !== accountView.query) control.search.value = accountView.query;
+      control.sort.value = accountView.sort;
+      control.pageSize.value = String(accountView.pageSize);
+      for (const btn of control.chips.children) {
+        const f = btn.dataset.filter;
+        const on = f === accountView.filter;
+        btn.classList.toggle("active", on);
+        btn.setAttribute("aria-pressed", on ? "true" : "false");
+        const count = btn.querySelector(".chip-count");
+        if (count) count.textContent = String(counts[f] ?? 0);
+      }
+    }
+    syncStatCardSelection();
+  }
+  function updateBulkBars() {
+    const count = accountView.selected.size;
+    const selectedKey = [...accountView.selected].sort().join(",");
+    if (bulkRemoveArmed && bulkRemoveArmedKey !== selectedKey) {
+      bulkRemoveArmed = false;
+      bulkRemoveArmedKey = "";
+      if (bulkRemoveTimer) {
+        clearTimeout(bulkRemoveTimer);
+        bulkRemoveTimer = null;
+      }
+    }
+    for (const bar of [$("poolBulkBar"), $("statsBulkBar")]) {
+      if (!bar) continue;
+      bar.classList.toggle("hidden", count === 0);
+      if (!count) { bar.replaceChildren(); continue; }
+      const label = el("strong", "bulk-count", "已选 " + count + " 个账号");
+      const refreshBtn = el("button", "btn primary small", "刷新所选额度");
+      refreshBtn.type = "button";
+      refreshBtn.disabled = poolBusy || busy;
+      refreshBtn.addEventListener("click", () => { void bulkRefreshQuota(); });
+      const onBtn = el("button", "btn secondary small", "设为优先");
+      onBtn.type = "button";
+      onBtn.disabled = poolBusy || busy;
+      onBtn.addEventListener("click", () => { void bulkSetPriority(true); });
+      const offBtn = el("button", "btn secondary small", "取消优先");
+      offBtn.type = "button";
+      offBtn.disabled = poolBusy || busy;
+      offBtn.addEventListener("click", () => { void bulkSetPriority(false); });
+      const removeBtn = el("button", "btn danger small", bulkRemoveArmed ? "再次点击确认移除" : "移除所选");
+      removeBtn.type = "button";
+      removeBtn.disabled = poolBusy || busy;
+      removeBtn.addEventListener("click", () => { void handleBulkRemove(); });
+      const clearBtn = el("button", "btn ghost small", "取消选择");
+      clearBtn.type = "button";
+      clearBtn.addEventListener("click", () => { accountView.selected.clear(); updateSelectionUI(); });
+      bar.replaceChildren(label, refreshBtn, onBtn, offBtn, removeBtn, clearBtn);
+    }
+  }
+  function updateSelectionUI() {
+    const valid = new Set(latestAccounts.map((a) => a.id));
+    for (const id of [...accountView.selected]) {
+      if (!valid.has(id)) accountView.selected.delete(id);
+    }
+    document.querySelectorAll(".row-select").forEach((input) => {
+      const id = input.dataset.id;
+      const checked = accountView.selected.has(id);
+      input.checked = checked;
+      const row = input.closest(".account-row, tr");
+      if (row) row.classList.toggle("is-selected", checked);
+    });
+    const { items } = pagedAccounts(filteredAccounts());
+    const selectedOnPage = items.filter((a) => accountView.selected.has(a.id)).length;
+    for (const id of ["poolSelectPage", "statsSelectPage"]) {
+      const cb = $(id);
+      if (!cb) continue;
+      cb.checked = items.length > 0 && selectedOnPage === items.length;
+      cb.indeterminate = selectedOnPage > 0 && selectedOnPage < items.length;
+      cb.disabled = items.length === 0 || poolBusy;
+    }
+    updateBulkBars();
+  }
+  async function bulkRefreshQuota() {
+    if (poolBusy || busy || !accountView.selected.size) return;
+    notice("正在刷新所选 " + accountView.selected.size + " 个账号的生图额度…");
+    await refreshAccounts({ ids: [...accountView.selected], quotaOnly: true });
+  }
+  async function bulkSetPriority(priority) {
+    if (poolBusy || busy || !accountView.selected.size) return;
+    setPoolBusyState(true);
+    try {
+      const ids = [...accountView.selected];
+      notice("正在更新所选 " + ids.length + " 个账号的优先状态…");
+      const res = await api("priority", { ids, priority });
+      await loadPool();
+      notice("已将 " + (res.updated ?? ids.length) + " 个账号" + (priority ? "设为优先" : "取消优先"));
+    } catch (err) {
+      notice(err.message, true);
+    } finally {
+      setPoolBusyState(false);
+    }
+  }
+  async function handleBulkRemove() {
+    if (poolBusy || busy || !accountView.selected.size) return;
+    if (!bulkRemoveArmed) {
+      bulkRemoveArmed = true;
+      bulkRemoveArmedKey = [...accountView.selected].sort().join(",");
+      updateBulkBars();
+      if (bulkRemoveTimer) clearTimeout(bulkRemoveTimer);
+      bulkRemoveTimer = setTimeout(() => {
+        bulkRemoveArmed = false;
+        bulkRemoveArmedKey = "";
+        bulkRemoveTimer = null;
+        updateBulkBars();
+      }, 3500);
+      return;
+    }
+    if (bulkRemoveTimer) {
+      clearTimeout(bulkRemoveTimer);
+      bulkRemoveTimer = null;
+    }
+    bulkRemoveArmed = false;
+    bulkRemoveArmedKey = "";
+    setPoolBusyState(true);
+    try {
+      const ids = [...accountView.selected];
+      notice("正在移除所选 " + ids.length + " 个账号…");
+      const res = await api("remove", { ids });
+      accountView.selected.clear();
+      await loadPool();
+      if (res.connectionError) notice("所选账号已移除，但 Magpie 供应商状态同步失败", true);
+      else if (res.providerConnected === false) notice("已移除所选 " + (res.removedCount ?? ids.length) + " 个账号，GPT号池已自动断开");
+      else notice("已移除所选 " + (res.removedCount ?? ids.length) + " 个账号，其余账号将继续轮询工作");
+    } catch (err) {
+      notice(err.message, true);
+    } finally {
+      setPoolBusyState(false);
+    }
+  }
+  function renderPagination(containerId, list, pageInfo) {
+    const host = $(containerId);
+    if (!host) return;
+    if (!list.length) {
+      host.classList.add("hidden");
+      host.replaceChildren();
+      return;
+    }
+    host.classList.remove("hidden");
+    const from = pageInfo.start + 1;
+    const to = pageInfo.start + pageInfo.items.length;
+    const info = el("span", "pagination-info",
+      "显示第 " + from + "–" + to + " 条 · 共 " + list.length + " 条" +
+      (latestAccounts.length > list.length ? "（总计 " + latestAccounts.length + " 个账号）" : ""));
+    const buttons = el("div", "pagination-buttons");
+    const prev = el("button", "page-btn", "上一页");
+    prev.type = "button";
+    prev.disabled = pageInfo.page <= 1;
+    prev.addEventListener("click", () => {
+      accountView.page = pageInfo.page - 1;
+      syncAccountControls();
+      renderAccountLists();
+    });
+    const current = el("span", "page-current", pageInfo.page + " / " + pageInfo.totalPages);
+    const next = el("button", "page-btn", "下一页");
+    next.type = "button";
+    next.disabled = pageInfo.page >= pageInfo.totalPages;
+    next.addEventListener("click", () => {
+      accountView.page = pageInfo.page + 1;
+      syncAccountControls();
+      renderAccountLists();
+    });
+    buttons.append(prev, current, next);
+    host.replaceChildren(info, buttons);
+  }
+  function renderPoolList(list, pageInfo) {
+    const host = $("poolList");
+    if (!host) return;
+    const head = $("poolListHead");
+    if (!latestAccounts.length) {
+      if (head) head.classList.add("hidden");
+      host.replaceChildren(el("div", "empty", "独立号池暂无账号。请在「批量导入」进行网页登录授权或批量导入 TXT 账号。"));
+      return;
+    }
+    if (!list.length) {
+      if (head) head.classList.add("hidden");
+      const empty = el("div", "empty");
+      empty.append(el("div", "", "没有符合当前筛选条件的账号"));
+      const reset = el("button", "btn secondary small", "清除筛选");
+      reset.type = "button";
+      reset.style.marginTop = "10px";
+      reset.addEventListener("click", () => {
+        accountView.query = "";
+        accountView.filter = "all";
+        accountView.sort = "default";
+        accountView.page = 1;
+        syncAccountControls();
+        renderAccountLists();
+      });
+      empty.append(reset);
+      host.replaceChildren(empty);
+      return;
+    }
+    if (head) head.classList.remove("hidden");
+    const rows = pageInfo.items.map((account) => {
+      const selected = accountView.selected.has(account.id);
+      const item = el("div", "account-row" +
+        (account.priority ? " is-priority" : "") +
+        (selected ? " is-selected" : ""));
+      item.dataset.accountId = account.id;
+      const check = el("label", "row-check");
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.className = "row-select";
+      cb.dataset.id = account.id;
+      cb.checked = selected;
+      cb.setAttribute("aria-label", "选择账号 " + (account.slotLabel || account.email));
+      cb.addEventListener("change", () => {
+        if (cb.checked) accountView.selected.add(account.id);
+        else accountView.selected.delete(account.id);
+        updateSelectionUI();
+      });
+      check.append(cb);
+      item.append(check);
+
+      const left = el("div", "account-main");
+      if (account.updatedAt) left.title = formatTime(account.updatedAt);
+      const head = el("div", "account-head");
+      head.append(el("strong", "", account.slotLabel || account.email));
+      if (account.priority) head.append(el("span", "pill priority", "优先"));
+      if (account.authType === "oauth") head.append(el("span", "pill oauth", "网页授权"));
+      const badge = poolTokenBadges[account.tokenState] || (account.hasAccess
+        ? poolTokenBadges.unexpired_unverified
+        : poolTokenBadges.missing);
+      head.append(el("span", "pill " + badge.cls, badge.text));
+      if (account.planType) head.append(el("span", "pill plan", account.planType.toUpperCase()));
+      left.append(head);
+
+      const meta = el("div", "account-meta");
+      const usageChip = el("span", "meta-chip",
+        (account.successCalls || account.failCalls)
+          ? "成功 " + (account.successCalls || 0) + " · 失败 " + (account.failCalls || 0)
+          : "尚未使用");
+      meta.append(usageChip);
+      if (account.lastUsedAt) {
+        const chip = el("span", "meta-chip", "最近使用 " + formatRelativeTime(account.lastUsedAt));
+        chip.title = formatTime(account.lastUsedAt);
+        meta.append(chip);
+      }
+      if (account.quotaCheckedAt) {
+        const chip = el("span", "meta-chip", "检测于 " + formatRelativeTime(account.quotaCheckedAt));
+        chip.title = formatTime(account.quotaCheckedAt);
+        meta.append(chip);
+      }
+      if (account.quotaResetAt && account.quotaStatus === "limited") {
+        const chip = el("span", "meta-chip warn",
+          account.cooldownExpired ? "冷却到期 · 可复检" : "预计 " + formatTimeUntil(account.quotaResetAt) + "恢复");
+        chip.title = formatTime(account.quotaResetAt);
+        meta.append(chip);
+      }
+      if (account.quotaError) {
+        const chip = el("span", "meta-chip bad", "额度错误");
+        chip.title = account.quotaError;
+        meta.append(chip);
+      }
+      const rowMessage = rowMessages.get(account.id);
+      if (rowMessage) meta.append(el("span", "meta-chip", rowMessage));
+      left.append(meta);
+      item.append(left);
+
+      const q = quotaBadgeInfo(account);
+      const quota = el("div", "account-quota " + q.cls);
+      quota.append(el("strong", "", q.big), el("span", "", q.tileLabel));
+      if (q.title) quota.title = q.title;
+      item.append(quota);
+
+      const side = el("div", "account-side");
+      const controls = el("div", "account-buttons");
+      const priorityLabel = document.createElement("label");
+      priorityLabel.className = "priority-switch";
+      priorityLabel.title = "开启后该账号将加入优先号池，生图与对话请求会优先调度";
+      const priorityInput = document.createElement("input");
+      priorityInput.type = "checkbox";
+      priorityInput.checked = account.priority === true;
+      priorityInput.setAttribute("aria-label", "优先使用该账号");
+      priorityInput.addEventListener("change", async () => {
+        const nextPriority = priorityInput.checked;
+        priorityLabel.classList.add("busy");
+        priorityInput.disabled = true;
+        try {
+          await api("priority", { id: account.id, priority: nextPriority });
+          await loadPool();
+          notice(nextPriority ? "已开启优先使用，该账号已加入优先号池" : "已关闭优先使用，该账号已移出优先号池");
+        } catch (err) {
+          priorityInput.checked = !nextPriority;
+          notice("更新优先状态失败：" + err.message, true);
+        } finally {
+          priorityLabel.classList.remove("busy");
+          priorityInput.disabled = false;
+        }
+      });
+      priorityLabel.append(
+        priorityInput,
+        el("span", "switch-track", ""),
+        el("span", "switch-label", "优先使用"),
+      );
+      const refresh = el("button", "btn secondary small row-action", "检测/刷新");
+      refresh.type = "button";
+      refresh.disabled = poolBusy;
+      refresh.title = "检测 Token 并刷新生图额度";
+      refresh.addEventListener("click", async () => {
+        refresh.textContent = "处理中…";
+        refresh.disabled = true;
+        await refreshAccounts({ id: account.id, force: account.tokenState !== "unexpired_unverified" });
+      });
+      const remove = el("button", "btn secondary small row-action", "移除");
+      remove.type = "button";
+      remove.disabled = poolBusy;
+      let confirming = false;
+      remove.addEventListener("click", async () => {
+        if (!confirming) {
+          confirming = true;
+          remove.classList.add("danger");
+          remove.textContent = "确认移除";
+          return;
+        }
+        remove.disabled = true;
+        try {
+          const removed = await api("remove", { id: account.id });
+          rowMessages.delete(account.id);
+          await loadPool();
+          if (removed.connectionError)
+            notice("账号已移除，但 Magpie 供应商状态同步失败", true);
+          else if (removed.providerConnected === false)
+            notice("最后一个账号已移除，GPT号池已自动断开");
+          else
+            notice("账号已从本地号池移除，其余账号将继续轮询工作");
+        }
+        catch (err) { notice(err.message, true); remove.disabled = false; }
+      });
+      controls.append(priorityLabel, refresh, remove);
+      side.append(controls);
+      item.append(side);
+      return item;
+    });
+    host.replaceChildren(...rows);
+  }
+  function renderStatsRows(list, pageInfo) {
+    const tbody = $("statsRows");
+    if (!tbody) return;
+    if (!latestAccounts.length) {
+      const tr = el("tr");
+      const td = el("td", "stats-empty", "号池暂无账号，暂无额度统计明细。");
+      td.colSpan = 8;
+      tr.append(td);
+      tbody.replaceChildren(tr);
+      return;
+    }
+    if (!list.length) {
+      const tr = el("tr");
+      const td = el("td", "stats-empty", "没有符合当前筛选条件的账号");
+      td.colSpan = 8;
+      tr.append(td);
+      tbody.replaceChildren(tr);
+      return;
+    }
+    const maxQuota = Math.max(1, ...latestAccounts.map((a) => quotaSortValue(a)).filter((n) => n > 0));
+    const rows = pageInfo.items.map((account) => {
+      const tr = el("tr");
+      const selected = accountView.selected.has(account.id);
+      tr.classList.toggle("is-selected", selected);
+      const checkTd = el("td", "check-cell");
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.className = "row-select table-check";
+      cb.dataset.id = account.id;
+      cb.checked = selected;
+      cb.setAttribute("aria-label", "选择账号 " + (account.slotLabel || account.email));
+      cb.addEventListener("change", () => {
+        if (cb.checked) accountView.selected.add(account.id);
+        else accountView.selected.delete(account.id);
+        updateSelectionUI();
+      });
+      checkTd.append(cb);
+      tr.append(checkTd);
+
+      const q = quotaBadgeInfo(account);
+      const nameTd = el("td", "account-cell");
+      const labelParts = String(account.slotLabel || account.email || "").split(" · ");
+      nameTd.append(el("strong", "", labelParts[0] || account.email || ""));
+      if (labelParts[1]) nameTd.append(el("div", "cell-sub", "槽位 " + labelParts[1]));
+      if (account.priority) nameTd.append(" ", el("span", "pill priority", "优先"));
+      tr.append(nameTd);
+
+      const planTd = el("td");
+      planTd.append(el("span", "pill " + (account.planType ? "plan" : "neutral"),
+        account.planType ? account.planType.toUpperCase() : "未知"));
+      tr.append(planTd);
+
+      const statusTd = el("td");
+      statusTd.append(el("span", "pill " + q.cls, q.statusLabel));
+      if (account.quotaResetAt && account.quotaStatus === "limited") {
+        const resetSub = el("div", "cell-sub",
+          account.cooldownExpired ? "冷却到期" : "约 " + formatTimeUntil(account.quotaResetAt) + "恢复");
+        resetSub.title = formatTime(account.quotaResetAt);
+        statusTd.append(resetSub);
+      }
+      tr.append(statusTd);
+
+      const quotaTd = el("td", "quota-num");
+      const quotaCell = el("div", "quota-cell");
+      quotaCell.append(el("strong", "", typeof account.imageQuota === "number"
+        ? String(account.imageQuota) : "—"));
+      if (typeof account.imageQuota === "number") {
+        const bar = el("span", "quota-bar " + q.cls);
+        const fill = el("i");
+        fill.style.width = Math.round(Math.min(100, (account.imageQuota / maxQuota) * 100)) + "%";
+        bar.append(fill);
+        quotaCell.append(bar);
+        quotaCell.title = "相对当前号池最高剩余额度（" + maxQuota + "）";
+      } else if (q.title) {
+        quotaCell.title = q.title;
+      }
+      quotaTd.append(quotaCell);
+      tr.append(quotaTd);
+
+      const callsTd = el("td");
+      callsTd.append(el("span", "usage-strong",
+        "成功 " + (account.successCalls || 0) + " · 失败 " + (account.failCalls || 0)));
+      const usedSub = account.lastUsedAt
+        ? "最近使用 " + formatRelativeTime(account.lastUsedAt)
+        : "尚未使用";
+      const usedEl = el("div", "cell-sub", usedSub);
+      if (account.lastUsedAt) usedEl.title = formatTime(account.lastUsedAt);
+      callsTd.append(usedEl);
+      tr.append(callsTd);
+
+      const checkedText = account.quotaCheckedAt
+        ? formatRelativeTime(account.quotaCheckedAt)
+        : (account.quotaError ? "查询失败" : "尚未检测");
+      const checkedTd = el("td", "muted checked-cell", checkedText);
+      if (account.quotaCheckedAt) checkedTd.title = formatTime(account.quotaCheckedAt);
+      if (account.quotaError) checkedTd.title = account.quotaError;
+      tr.append(checkedTd);
+
+      const actTd = el("td");
+      const btn = el("button", "btn secondary small row-action", "检测额度");
+      btn.type = "button";
+      btn.disabled = poolBusy;
+      btn.addEventListener("click", async () => {
+        btn.textContent = "检测中…";
+        btn.disabled = true;
+        await refreshAccounts({
+          id: account.id,
+          quotaOnly: true,
+          force: account.tokenState !== "unexpired_unverified",
+        });
+      });
+      actTd.append(btn);
+      tr.append(actTd);
+      return tr;
+    });
+    tbody.replaceChildren(...rows);
+  }
+  function renderAccountLists() {
+    const list = filteredAccounts();
+    const pageInfo = pagedAccounts(list);
+    renderPoolList(list, pageInfo);
+    renderStatsRows(list, pageInfo);
+    renderPagination("poolPagination", list, pageInfo);
+    renderPagination("statsPagination", list, pageInfo);
+    const meta = $("poolVisibleMeta");
+    if (meta) {
+      meta.textContent = list.length
+        ? (list.length === latestAccounts.length
+          ? "共 " + list.length + " 个账号"
+          : "匹配 " + list.length + " 个账号（号池共 " + latestAccounts.length + " 个）")
+        : (latestAccounts.length ? "没有符合条件的账号" : "");
+    }
+    syncAccountControls();
+    updateSelectionUI();
+  }
   function setPoolBusyState(next) {
     poolBusy = next;
-    const hasRows = !!$("poolList")?.querySelector(".account-row");
+    const hasRows = latestAccounts.length > 0;
     $("refreshAllPool").disabled = poolBusy || !hasRows;
     if ($("syncProviders")) $("syncProviders").disabled = poolBusy;
     if ($("refreshStatsQuota")) $("refreshStatsQuota").disabled = poolBusy || !hasRows;
     if ($("reloadStats")) $("reloadStats").disabled = poolBusy;
+    document.querySelectorAll("#poolList .row-action, #statsRows .row-action").forEach((btn) => {
+      btn.disabled = poolBusy;
+    });
+    updateBulkBars();
   }
   async function refreshAccounts(payload) {
     if (poolBusy || busy) return;
@@ -545,69 +1296,6 @@
       hint.classList.add("hidden");
       hint.textContent = "";
     }
-
-    const tbody = $("statsRows");
-    if (!accounts.length) {
-      const tr = el("tr");
-      const td = el("td", "stats-empty", "号池暂无账号，暂无额度统计明细。");
-      td.colSpan = 7;
-      tr.append(td);
-      tbody.replaceChildren(tr);
-      return;
-    }
-
-    const rows = [];
-    for (const account of accounts) {
-      const tr = el("tr");
-      const q = quotaBadgeInfo(account);
-      const nameTd = el("td");
-      nameTd.append(el("strong", "", account.slotLabel || account.email));
-      if (account.priority) {
-        nameTd.append(" ", el("span", "pill priority", "优先"));
-      }
-      tr.append(nameTd);
-
-      const planTd = el("td");
-      planTd.append(el("span", "pill " + (account.planType ? "plan" : "neutral"),
-        account.planType ? account.planType.toUpperCase() : "未知"));
-      tr.append(planTd);
-
-      const statusTd = el("td");
-      statusTd.append(el("span", "pill " + q.cls, q.statusLabel));
-      tr.append(statusTd);
-
-      const quotaTd = el("td", "quota-num", q.quotaCell);
-      if (q.title) quotaTd.title = q.title;
-      tr.append(quotaTd);
-
-      const callsTd = el("td", "", (account.successCalls || 0) + " / " + (account.failCalls || 0));
-      tr.append(callsTd);
-
-      const checkedText = account.quotaCheckedAt
-        ? formatTime(account.quotaCheckedAt, "")
-        : (account.quotaError ? "查询失败" : "尚未检测");
-      const checkedTd = el("td", "muted", checkedText);
-      if (account.quotaError) checkedTd.title = account.quotaError;
-      tr.append(checkedTd);
-
-      const actTd = el("td");
-      const btn = el("button", "btn secondary small", "检测额度");
-      btn.type = "button";
-      btn.disabled = poolBusy;
-      btn.addEventListener("click", async () => {
-        btn.textContent = "检测中…";
-        await refreshAccounts({
-          id: account.id,
-          quotaOnly: true,
-          force: account.tokenState !== "unexpired_unverified",
-        });
-      });
-      actTd.append(btn);
-      tr.append(actTd);
-
-      rows.push(tr);
-    }
-    tbody.replaceChildren(...rows);
   }
   function renderPoolView(data) {
     $("poolCount").textContent = data.total;
@@ -626,121 +1314,36 @@
     } else {
       $("poolSummary").textContent = "号池暂无账号 · 请先导入账号";
     }
-    const list = $("poolList");
-    list.replaceChildren();
-    if (!data.accounts.length) {
-      list.append(el("div", "empty", "独立号池暂无账号。请在「批量导入」进行网页登录授权或批量导入 TXT 账号。"));
-      setPoolBusyState(poolBusy);
-      return;
+  }
+  function applySnapshot(data) {
+    const accounts = Array.isArray(data?.accounts) ? data.accounts : [];
+    latestAccounts = accounts;
+    latestQuotaStats = data?.quotaStats || data?.summary || {};
+    const validIds = new Set(accounts.map((a) => a.id));
+    for (const id of [...accountView.selected]) {
+      if (!validIds.has(id)) accountView.selected.delete(id);
     }
-    for (const account of data.accounts) {
-      const item = el("div", "account-row" + (account.priority ? " is-priority" : ""));
-      const left = el("div", "account-main");
-      const head = el("div", "account-head");
-      head.append(el("strong", "", account.slotLabel || account.email));
-      if (account.priority) {
-        head.append(el("span", "pill priority", "优先"));
-      }
-      if (account.authType === "oauth") {
-        head.append(el("span", "pill oauth", "网页授权"));
-      }
-      const badge = poolTokenBadges[account.tokenState] || (account.hasAccess
-        ? poolTokenBadges.unexpired_unverified
-        : poolTokenBadges.missing);
-      head.append(el("span", "pill " + badge.cls, badge.text));
-      if (account.planType) {
-        head.append(el("span", "pill plan", account.planType.toUpperCase()));
-      }
-      left.append(head);
-
-      const q = quotaBadgeInfo(account);
-      const usagePart = (account.successCalls || account.failCalls)
-        ? `成功 ${account.successCalls || 0} / 失败 ${account.failCalls || 0}`
-        : "";
-      const resetPart = account.quotaResetAt ? formatTime(account.quotaResetAt, "预计恢复 ") : "";
-      const checkedPart = account.quotaCheckedAt ? formatTime(account.quotaCheckedAt, "额度检测于 ") : "";
-      const errPart = account.quotaError ? "额度错误：" + account.quotaError : "";
-      const sub = [
-        formatTime(account.updatedAt),
-        checkedPart,
-        resetPart,
-        usagePart,
-        errPart,
-        rowMessages.get(account.id),
-      ].filter(Boolean).join(" · ");
-      left.append(el("small", "", sub || "已在 Providers 独立入驻 · 轮询与故障转移就绪 · Token 无明文显示"));
-      item.append(left);
-
-      const side = el("div", "account-side");
-      const quotaPill = el("span", "quota-pill " + q.cls, q.pillText);
-      if (q.title) quotaPill.title = q.title;
-      side.append(quotaPill);
-
-      const controls = el("div", "account-buttons");
-      const priorityLabel = document.createElement("label");
-      priorityLabel.className = "priority-switch";
-      priorityLabel.title = "开启后该账号将加入优先号池，生图与对话请求会优先调度";
-      const priorityInput = document.createElement("input");
-      priorityInput.type = "checkbox";
-      priorityInput.checked = account.priority === true;
-      priorityInput.setAttribute("aria-label", "优先使用该账号");
-      priorityInput.addEventListener("change", async () => {
-        const nextPriority = priorityInput.checked;
-        priorityLabel.classList.add("busy");
-        priorityInput.disabled = true;
-        try {
-          await api("priority", { id: account.id, priority: nextPriority });
-          await loadPool();
-          notice(nextPriority ? "已开启优先使用，该账号已加入优先号池" : "已关闭优先使用，该账号已移出优先号池");
-        } catch (err) {
-          priorityInput.checked = !nextPriority;
-          notice("更新优先状态失败：" + err.message, true);
-        } finally {
-          priorityLabel.classList.remove("busy");
-          priorityInput.disabled = false;
-        }
-      });
-      priorityLabel.append(
-        priorityInput,
-        el("span", "switch-track", ""),
-        el("span", "switch-label", "优先使用"),
-      );
-      const refresh = el("button", "btn secondary small", "检测/刷新");
-      refresh.type = "button";
-      refresh.disabled = poolBusy;
-      refresh.addEventListener("click", async () => {
-        refresh.textContent = "处理中…";
-        await refreshAccounts({ id: account.id, force: account.tokenState !== "unexpired_unverified" });
-      });
-      const remove = el("button", "btn secondary small", "移除");
-      remove.type = "button";
-      let confirming = false;
-      remove.addEventListener("click", async () => {
-        if (!confirming) {
-          confirming = true;
-          remove.classList.add("danger");
-          remove.textContent = "确认移除";
-          return;
-        }
-        remove.disabled = true;
-        try {
-          const removed = await api("remove", { id: account.id });
-          rowMessages.delete(account.id);
-          await loadPool();
-          if (removed.connectionError)
-            notice("账号已移除，但 Magpie 供应商状态同步失败", true);
-          else if (removed.providerConnected === false)
-            notice("最后一个账号已移除，GPT号池已自动断开");
-          else
-            notice("账号已从本地号池移除，其余账号将继续轮询工作");
-        }
-        catch (err) { notice(err.message, true); remove.disabled = false; }
-      });
-      controls.append(priorityLabel, refresh, remove);
-      side.append(controls);
-      item.append(side);
-      list.append(item);
+    const total = data?.total ?? accounts.length;
+    const qs = latestQuotaStats;
+    let valid = 0, needsRenew = 0, priorityCount = 0;
+    for (const account of accounts) {
+      if (account.tokenState === "unexpired_unverified") valid++;
+      else needsRenew++;
+      if (account.priority) priorityCount++;
     }
+    const poolData = {
+      total,
+      priorityCount: data?.priorityCount ?? priorityCount,
+      sweepRunning: data?.sweepRunning === true,
+      summary: data?.summary && typeof data.summary.valid === "number"
+        ? data.summary : { total, valid, needsRenew },
+      quotaStats: qs,
+      accounts,
+    };
+    latestPoolData = poolData;
+    renderPoolView(poolData);
+    renderStatsView(poolData);
+    renderAccountLists();
     setPoolBusyState(poolBusy);
   }
   let poolSweepRefreshTimer = null;
@@ -761,8 +1364,7 @@
     lastPoolRefreshAt = Date.now();
     try {
       const data = await api("accounts");
-      renderPoolView(data);
-      renderStatsView(data);
+      applySnapshot(data);
       scheduleSweepFollowup(data.sweepRunning === true);
     } catch (err) {
       $("poolList").replaceChildren(el("p", "muted", "无法读取号池：" + err.message));
@@ -771,17 +1373,7 @@
   async function loadStats() {
     try {
       const data = await api("stats");
-      renderStatsView(data);
-      renderPoolView({
-        total: data.total,
-        summary: {
-          total: data.total,
-          valid: (data.accounts || []).filter((a) => a.tokenState === "unexpired_unverified").length,
-          needsRenew: (data.accounts || []).filter((a) => a.tokenState !== "unexpired_unverified").length,
-        },
-        quotaStats: data.quotaStats,
-        accounts: data.accounts || [],
-      });
+      applySnapshot(data);
     } catch (err) {
       $("statsMeta").textContent = "无法读取额度统计：" + err.message;
     }
@@ -1273,6 +1865,26 @@
         }
       }
     });
+    buildAccountControls("poolControls", "pool");
+    buildAccountControls("statsControls", "stats");
+    document.querySelectorAll("#statsCards .stat-card").forEach((card) => {
+      const activate = () => {
+        accountView.filter = card.dataset.statFilter || "all";
+        accountView.sort = card.dataset.statSort || "default";
+        accountView.page = 1;
+        syncAccountControls();
+        renderAccountLists();
+        $("statsControls")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      };
+      card.addEventListener("click", activate);
+      card.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          activate();
+        }
+      });
+    });
+    syncAccountControls();
     if (location.hash === "#action=manage-pool") tab("pool");
     else if (location.hash === "#action=stats") tab("stats");
     else if (location.hash === "#action=batch-import") $("pasteAccounts").focus();

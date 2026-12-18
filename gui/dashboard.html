@@ -171,7 +171,16 @@
           <div id="poolSummary" class="pool-summary">加载中…</div>
           <input id="poolProxyInput" type="url" class="pool-proxy" spellcheck="false" autocomplete="off" aria-label="刷新用代理地址" placeholder="刷新代理（可选）如 http://127.0.0.1:7890">
         </div>
-        <div id="poolList" class="pool-list"></div>
+        <div id="poolControls" class="account-controls"></div>
+        <div id="poolBulkBar" class="bulk-bar hidden" role="status"></div>
+        <div class="pool-list-wrap">
+          <div id="poolListHead" class="pool-list-head">
+            <label class="page-select"><input type="checkbox" id="poolSelectPage"> <span>全选本页</span></label>
+            <span id="poolVisibleMeta" class="muted tiny"></span>
+          </div>
+          <div id="poolList" class="pool-list"></div>
+        </div>
+        <div id="poolPagination" class="pagination"></div>
       </section>
 
       <section id="statsPanel" class="panel hidden" role="tabpanel">
@@ -188,38 +197,40 @@
           <input id="statsProxyInput" type="url" class="pool-proxy" spellcheck="false" autocomplete="off" aria-label="额度检测代理地址" placeholder="检测代理（可选）如 http://127.0.0.1:7890">
         </div>
         <div class="stats-grid" id="statsCards" aria-label="额度统计概览">
-          <article class="stat-card stat-card-total">
+          <article class="stat-card stat-card-total" role="button" tabindex="0" data-stat-filter="all" title="查看全部账号">
             <div class="stat-heading"><span>当前账号</span><span class="stat-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4.5 20a7.5 7.5 0 0115 0"/></svg></span></div>
             <strong id="statTotalAccounts">0</strong>
             <span class="stat-note">号池中已入池账号数</span>
           </article>
-          <article class="stat-card stat-card-active">
+          <article class="stat-card stat-card-good" role="button" tabindex="0" data-stat-filter="available" title="筛选可用账号">
             <div class="stat-heading"><span>可用账号</span><span class="stat-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6l7-3z"/><path d="M9 12l2 2 4-4"/></svg></span></div>
             <strong id="statActiveAccounts">0</strong>
             <span class="stat-note">Token 有效且有剩余生图额度</span>
           </article>
-          <article class="stat-card stat-card-limited">
+          <article class="stat-card stat-card-limited" role="button" tabindex="0" data-stat-filter="limited" title="筛选限流账号">
             <div class="stat-heading"><span>限流账号</span><span class="stat-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span></div>
             <strong id="statLimitedAccounts">0</strong>
             <span class="stat-note">剩余额度为 0 或触发限流</span>
           </article>
-          <article class="stat-card stat-card-quota">
+          <article class="stat-card stat-card-quota" role="button" tabindex="0" data-stat-filter="all" data-stat-sort="quota_desc" title="按剩余额度从高到低查看">
             <div class="stat-heading"><span>剩余额度</span><span class="stat-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l2.4 5.6L20 11l-5.6 2.4L12 19l-2.4-5.6L4 11l5.6-2.4L12 3z"/></svg></span></div>
             <strong id="statTotalQuota">0</strong>
             <span class="stat-note" id="statQuotaNote">从上游状态接口读取</span>
           </article>
-          <article class="stat-card stat-card-success">
+          <article class="stat-card stat-card-success" role="button" tabindex="0" data-stat-filter="all" data-stat-sort="success_desc" title="按成功调用次数排序">
             <div class="stat-heading"><span>成功调用</span><span class="stat-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 13l4 4L19 7"/></svg></span></div>
             <strong id="statTotalSuccess">0</strong>
             <span class="stat-note">本机累计生图成功次数</span>
           </article>
-          <article class="stat-card stat-card-fail">
+          <article class="stat-card stat-card-fail" role="button" tabindex="0" data-stat-filter="all" data-stat-sort="fail_desc" title="按失败调用次数排序">
             <div class="stat-heading"><span>失败调用</span><span class="stat-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16.5v.01"/></svg></span></div>
             <strong id="statTotalFail">0</strong>
             <span class="stat-note">本机累计生图失败次数</span>
           </article>
         </div>
         <div id="statsHint" class="stats-hint hidden" role="status"></div>
+        <div id="statsControls" class="account-controls"></div>
+        <div id="statsBulkBar" class="bulk-bar hidden" role="status"></div>
         <div class="section-head with-top">
           <h2>账号额度明细</h2>
           <span id="statsTableSub" class="muted tiny">点击单行「检测额度」可向 chatgpt.com 刷新该账号最新生图额度</span>
@@ -228,11 +239,12 @@
           <table>
             <thead>
               <tr>
+                <th class="check-col"><input type="checkbox" id="statsSelectPage" class="table-check" aria-label="全选当前页"></th>
                 <th>账号</th>
                 <th>类型</th>
                 <th>状态</th>
                 <th>剩余生图额度</th>
-                <th>成功 / 失败</th>
+                <th>使用情况</th>
                 <th>最近检测</th>
                 <th>操作</th>
               </tr>
@@ -240,6 +252,7 @@
             <tbody id="statsRows"></tbody>
           </table>
         </div>
+        <div id="statsPagination" class="pagination"></div>
       </section>
       <section id="policyPanel" class="panel hidden" role="tabpanel">
         <div class="section-head">

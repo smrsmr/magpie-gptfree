@@ -65,6 +65,14 @@ test("GUI serves a real page with editable TXT-to-textarea flow and no secrets o
     assert(h.html.includes("批量导入账号"));
     assert(h.html.includes("聊天直出图"));
     assert(h.html.includes("导入并授权入池"));
+    assert(h.html.includes("poolControls"));
+    assert(h.html.includes("statsControls"));
+    assert(h.html.includes("poolSelectPage"));
+    assert(h.html.includes("statsSelectPage"));
+    assert(h.html.includes("poolBulkBar"));
+    assert(h.html.includes("statsBulkBar"));
+    assert(h.html.includes("poolPagination"));
+    assert(h.html.includes("statsPagination"));
     assert(h.html.includes("skipInvalid"));
     assert(h.html.includes("proxyInput"));
     assert(h.html.includes("clearPaste"));
@@ -450,6 +458,9 @@ test("GUI exposes 额度统计 tab, per-account image quota pills, GET /api/stat
     assert(appJs.includes("quotaOnly: true"));
     assert(appJs.includes("生图额度："));
     assert(appJs.includes('via === "chat"'));
+    assert(appJs.includes("ACCOUNT_FILTERS"));
+    assert(appJs.includes("bulkRefreshQuota"));
+    assert(appJs.includes("renderPagination"));
     assert(!appJs.includes("innerHTML"));
     assert(!appJs.includes("localStorage"));
 
@@ -517,6 +528,73 @@ test("GUI serves generated chat images at /media with cross-origin headers and s
     assert.equal((await fetch(h.base + "media/" + encodeURIComponent("../master.key"))).status, 404);
     assert.equal((await fetch(h.base + "media/unknown.png")).status, 404);
     assert.equal((await fetch(h.base + "media/" + image.filename, { method: "POST" })).status, 404);
+  } finally {
+    await h.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("GUI supports bulk account refresh, priority and remove by opaque ids", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "gptfree-bulk-"));
+  const settingsFile = join(dir, "pool-settings.json");
+  const records = [
+    { email: "bulk1@example.com", accessToken: future(), totp: seed, password: "p1" },
+    { email: "bulk2@example.com", accessToken: future(), totp: seed, password: "p2" },
+  ];
+  const removedEmails = [];
+  let syncCalls = 0;
+  const h = await harness({
+    poolRead: async () => records.slice(),
+    poolRemove: async (email) => {
+      removedEmails.push(email);
+      const idx = records.findIndex((r) => r.email === email);
+      if (idx >= 0) records.splice(idx, 1);
+    },
+    refreshAccount: async (row, opts) => {
+      return {
+        ok: true,
+        status: "valid",
+        renewed: false,
+        tokenState: "unexpired_unverified",
+        quotaOk: true,
+        imageQuota: 5,
+      };
+    },
+    onPoolChange: async () => {
+      syncCalls++;
+      return { connected: records.length > 0, count: records.length };
+    },
+    settingsFile,
+  });
+  try {
+    const list = await h.api("accounts");
+    assert.equal(list.status, 200);
+    const [id1, id2] = list.json.accounts.map((a) => a.id);
+
+    const refreshed = await h.api("accounts/refresh", { ids: [id1, id2], quotaOnly: true });
+    assert.equal(refreshed.status, 200);
+    assert.equal(refreshed.json.total, 2);
+    assert.equal(refreshed.json.results.length, 2);
+    assert.equal(refreshed.json.quotaChecked, 2);
+    assert.equal((await h.api("accounts/refresh", { ids: ["0".repeat(32)] })).status, 404);
+
+    const prio = await h.api("priority", { ids: [id1, id2], priority: true });
+    assert.equal(prio.status, 200);
+    assert.equal(prio.json.updated, 2);
+    assert.equal(prio.json.priorityCount, 2);
+    const afterPrio = await h.api("accounts");
+    assert.equal(afterPrio.json.accounts.every((a) => a.priority === true), true);
+
+    const unprio = await h.api("priority", { ids: [id1], priority: false });
+    assert.equal(unprio.status, 200);
+    assert.equal(unprio.json.priorityCount, 1);
+
+    const rmResult = await h.api("remove", { ids: [id1, id2] });
+    assert.equal(rmResult.status, 200);
+    assert.equal(rmResult.json.removedCount, 2);
+    assert.deepEqual(removedEmails.sort(), ["bulk1@example.com", "bulk2@example.com"]);
+    assert.equal(syncCalls, 1);
+    assert.equal((await h.api("remove", { ids: [id1] })).status, 404);
   } finally {
     await h.close();
     await rm(dir, { recursive: true, force: true });
