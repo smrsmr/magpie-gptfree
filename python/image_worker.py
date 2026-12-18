@@ -863,6 +863,8 @@ def _sanitize_output_text(text: str) -> str:
     s = str(text or "")
     s = re.sub(r"\ue200[^\ue201]*\ue201", "", s)
     s = re.sub(r"\ue200[^\ue201]*$", "", s)
+    # ChatGPT Web wraps literal JSON output in <escape>...</escape> markers.
+    s = re.sub(r"</?escape>", "", s)
     return s
 
 

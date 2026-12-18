@@ -83,6 +83,9 @@ def _sse_lines(events: list[object]) -> list[bytes]:
 class WebTextWorkerTests(unittest.TestCase):
     def test_normalization_and_messages_mapping(self) -> None:
         self.assertEqual(web_text_worker.normalize_web_text_model("gptfree-pool/gpt-6-luna"), "gpt-6-luna")
+        self.assertEqual(web_text_worker.normalize_web_text_model("gpt-5.6-luna"), "gpt-5-6-luna")
+        self.assertEqual(web_text_worker.normalize_web_text_model("gptfree-pool/gpt-5.6-terra"), "gpt-5-6-terra")
+        self.assertEqual(web_text_worker.normalize_web_text_model("gpt-5-6-luna"), "gpt-5-6-luna")
         self.assertEqual(web_text_worker.normalize_thinking_effort("minimal"), "")
         self.assertEqual(web_text_worker.normalize_thinking_effort("MAX"), "xhigh")
         self.assertEqual(web_text_worker.normalize_thinking_effort("high"), "high")
@@ -199,6 +202,22 @@ class WebTextWorkerTests(unittest.TestCase):
             })),
             "alpha-2",
         )
+
+    def test_tracker_strips_chatgpt_escape_wrapper_while_streaming(self) -> None:
+        tracker = web_text_worker.WebTextStreamTracker()
+        self.assertEqual(tracker.feed_payload(json.dumps({
+            "v": {"message": {
+                "id": "m-json",
+                "author": {"role": "assistant"},
+                "content": {"content_type": "text", "parts": ["<"]},
+            }},
+        })), "")
+        delta = tracker.feed_payload(json.dumps({
+            "o": "patch",
+            "v": [{"p": "/message/content/parts/0", "o": "append", "v": 'escape>{"a":1}</escape>'}],
+        }))
+        self.assertEqual(delta, '{"a":1}')
+        self.assertEqual(tracker.finalize_delta(), "")
 
     def test_end_to_end_stream_with_prepare_conduit_and_effort_fallback(self) -> None:
         conv_calls: list[dict] = []

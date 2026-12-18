@@ -42,6 +42,15 @@ VALID_THINKING_EFFORTS = {"low", "medium", "high", "xhigh"}
 # unsupported values so clients that always send a reasoning effort (Codex,
 # Antigravity) do not fail before the conversation is created.
 WEB_SUPPORTED_THINKING_EFFORTS = {"xhigh"}
+# ChatGPT Web expects hyphenated GPT-5.6 slugs; dotted catalog ids otherwise
+# silently fall back to gpt-6.
+WEB_TEXT_MODEL_ALIASES = {
+    "gpt-5.6-luna": "gpt-5-6-luna",
+    "gpt-5.6-terra": "gpt-5-6-terra",
+    "gpt-5.6": "gpt-5-6",
+    "gpt-5.6-mini": "gpt-5-6-mini",
+    "gpt-5.6-t-mini": "gpt-5-6-t-mini",
+}
 ALLOWED_ROLES = {"system", "developer", "user", "assistant"}
 
 
@@ -49,7 +58,8 @@ def normalize_web_text_model(model: Any) -> str:
     raw = str(model or "").strip()
     if raw.startswith("gptfree-pool/"):
         raw = raw[len("gptfree-pool/") :].strip()
-    return raw or DEFAULT_WEB_TEXT_MODEL
+    resolved = raw or DEFAULT_WEB_TEXT_MODEL
+    return WEB_TEXT_MODEL_ALIASES.get(resolved.lower(), resolved)
 
 
 def normalize_thinking_effort(effort: Any) -> str:
@@ -128,6 +138,15 @@ def normalize_web_messages(
     if not last_user_text:
         last_user_text = str(web_messages[-1]["content"]["parts"][0]).strip()
     return web_messages, assistant_history, last_user_text, input_message_ids
+
+
+def _trim_partial_escape_tag(text: str) -> str:
+    """Hold back a trailing partial <escape> / </escape> marker while streaming."""
+    for tag in ("<escape>", "</escape>"):
+        for i in range(1, len(tag)):
+            if text.endswith(tag[:i]):
+                return text[:-i]
+    return text
 
 
 def strip_history_prefix(
@@ -229,6 +248,8 @@ class WebTextStreamTracker:
             )
         else:
             clean = sanitized
+        if hold_partial_prefix:
+            clean = _trim_partial_escape_tag(clean)
         if len(clean) > len(self.emitted_text) and clean.startswith(self.emitted_text):
             delta = clean[len(self.emitted_text) :]
             self.emitted_text = clean

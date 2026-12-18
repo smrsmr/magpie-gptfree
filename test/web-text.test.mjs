@@ -12,6 +12,7 @@ import {
   clearTextCooldowns,
   executeWebTextGeneration,
   extractWebTextRequest,
+  normalizeRequestedTextModel,
   runWebTextWorker,
 } from "../lib/chatgpt-web-text.mjs";
 
@@ -97,8 +98,11 @@ test("extractWebTextRequest parses instructions, multi-turn items, tool calls, a
     }),
   );
 
-  assert.equal(req.model, "gpt-5.6-terra");
+  assert.equal(req.model, "gpt-5-6-terra");
   assert.equal(req.requestedModel, "gptfree-pool/gpt-5.6-terra");
+  assert.equal(normalizeRequestedTextModel("gptfree-pool/gpt-5.6-luna"), "gpt-5-6-luna");
+  assert.equal(normalizeRequestedTextModel("gpt-5.6"), "gpt-5-6");
+  assert.equal(normalizeRequestedTextModel("gpt-5-6-luna"), "gpt-5-6-luna");
   assert.equal(req.stream, true);
   assert.equal(req.thinkingEffort, "high");
   assert.equal(req.messages[0].role, "system");
